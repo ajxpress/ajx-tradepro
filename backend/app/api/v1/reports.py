@@ -1,0 +1,593 @@
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal
+from typing import List, Optional
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import and_, func, select
+from sqlalchemy.orm import Session
+
+from app.api import deps
+from app.models.enums import MovementType, OrderStatus, Role
+from app.models.inventory_movement import InventoryMovement
+from app.models.order import Order, SaleItem
+from app.models.product import Product
+from app.models.returns import Return
+from app.models.user import User
+from app.models.wastage import WastageLog
+from app.models.repair import Repair
+from app.models.supplier import Supplier
+from app.models.purchase import Purchase
+from app.models.expense import Expense # <-- ADDED
+from app.schemas.reports import (
+    LowStockRow,
+    ProfitAndLossResponse,
+    ProfitPerProductRow,
+    ProfitPerTierRow,
+    RepairPnLRow,
+    ReturnsRateRow,
+    SalesByTierRow,
+    SalesSummary,
+    StockAgingRow,
+    SupplierPayableRow,
+    WastageByReasonRow,
+)
+
+router = APIRouter(prefix="/reports", tags=["reports"])
+
+
+def _timestamp_range(column, from_date: date, to_date: date):
+    start = datetime.combine(from_date, time.min, tzinfo=timezone.utc)
+    end = datetime.combine(to_date + timedelta(days=1), time.min, tzinfo=timezone.utc)
+    return column >= start, column < end
+
+
+def _check_reports_access(user: User):
+    if user.role not in [Role.OWNER, Role.MANAGER, Role.ACCOUNTANT]:
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+
+
+# -----------------------------------------------------------------------------
+# Sales Reports
+# -----------------------------------------------------------------------------
+@router.get("/sales-summary", response_model=SalesSummary)
+def sales_summary(
+    *,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_user),
+    from_date: date = Query(...),
+    to_date: date = Query(...),
+    branch_id: Optional[UUID] = None,
+) -> SalesSummary:
+    _check_reports_access(current_user)
+
+    filters = [
+        Order.organization_id == current_user.organization_id,
+        Order.status.in_([OrderStatus.PAID, OrderStatus.PARTIALLY_PAID]),
+        *_timestamp_range(Order.payment_confirmed_at, from_date, to_date),
+    ]
+    if branch_id:
+        filters.append(Order.branch_id == branch_id)
+
+    row = db.execute(
+        select(
+            func.count(Order.id).label("total_orders"),
+            func.coalesce(func.sum(Order.total), 0).label("total_sales"),
+            func.coalesce(func.sum(Order.total_cogs), 0).label("total_cogs"),
+            func.coalesce(func.sum(Order.gross_profit), 0).label("gross_profit"),
+        ).where(and_(*filters))
+    ).one()
+
+    total_sales = Decimal(row.total_sales or 0)
+    total_cogs = Decimal(row.total_cogs or 0)
+    gross_profit = Decimal(row.gross_profit or 0)
+    avg_order = (total_sales / row.total_orders) if row.total_orders else Decimal("0")
+    margin = ((gross_profit / total_sales) * 100) if total_sales > 0 else Decimal("0")
+
+    return SalesSummary(
+        from_date=from_date.isoformat(),
+        to_date=to_date.isoformat(),
+        total_orders=row.total_orders,
+        total_sales=total_sales,
+        total_cogs=total_cogs,
+        gross_profit=gross_profit,
+        average_order_value=avg_order.quantize(Decimal("0.01")),
+        gross_margin_pct=margin.quantize(Decimal("0.01")),
+    )
+
+
+@router.get("/sales-by-tier", response_model=List[SalesByTierRow])
+def sales_by_tier(
+    *,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_user),
+    from_date: date = Query(...),
+    to_date: date = Query(...),
+) -> List[SalesByTierRow]:
+    _check_reports_access(current_user)
+
+    stmt = (
+        select(
+            SaleItem.tier_name_snapshot.label("tier_name"),
+            func.sum(SaleItem.quantity_sold).label("total_quantity"),
+            func.sum(SaleItem.line_total).label("total_revenue"),
+            func.sum(SaleItem.line_cogs).label("total_cogs"),
+            func.sum(SaleItem.line_profit).label("gross_profit"),
+        )
+        .join(Order, Order.id == SaleItem.order_id)
+        .where(
+            SaleItem.organization_id == current_user.organization_id,
+            Order.status.in_([OrderStatus.PAID, OrderStatus.PARTIALLY_PAID]),
+            *_timestamp_range(Order.payment_confirmed_at, from_date, to_date),
+        )
+        .group_by(SaleItem.tier_name_snapshot)
+        .order_by(func.sum(SaleItem.line_total).desc())
+    )
+    rows = db.execute(stmt).all()
+    return [
+        SalesByTierRow(
+            tier_name=r.tier_name,
+            total_quantity=Decimal(r.total_quantity or 0),
+            total_revenue=Decimal(r.total_revenue or 0),
+            total_cogs=Decimal(r.total_cogs or 0),
+            gross_profit=Decimal(r.gross_profit or 0),
+        )
+        for r in rows
+    ]
+
+
+@router.get("/profit-per-product", response_model=List[ProfitPerProductRow])
+def profit_per_product(
+    *,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_user),
+    from_date: date = Query(...),
+    to_date: date = Query(...),
+) -> List[ProfitPerProductRow]:
+    _check_reports_access(current_user)
+
+    stmt = (
+        select(
+            SaleItem.product_id,
+            Product.name.label("product_name"),
+            func.sum(SaleItem.base_unit_quantity).label("units_sold"),
+            func.sum(SaleItem.line_total).label("total_revenue"),
+            func.sum(SaleItem.line_cogs).label("total_cogs"),
+            func.sum(SaleItem.line_profit).label("gross_profit"),
+        )
+        .join(Product, Product.id == SaleItem.product_id)
+        .join(Order, Order.id == SaleItem.order_id)
+        .where(
+            SaleItem.organization_id == current_user.organization_id,
+            Order.status.in_([OrderStatus.PAID, OrderStatus.PARTIALLY_PAID]),
+            *_timestamp_range(Order.payment_confirmed_at, from_date, to_date),
+        )
+        .group_by(SaleItem.product_id, Product.name)
+        .order_by(func.sum(SaleItem.line_profit).desc())
+    )
+    rows = db.execute(stmt).all()
+
+    result = []
+    for r in rows:
+        revenue = Decimal(r.total_revenue or 0)
+        profit = Decimal(r.gross_profit or 0)
+        margin = ((profit / revenue) * 100) if revenue > 0 else Decimal("0")
+        result.append(
+            ProfitPerProductRow(
+                product_id=r.product_id,
+                product_name=r.product_name,
+                units_sold=Decimal(r.units_sold or 0),
+                total_revenue=revenue,
+                total_cogs=Decimal(r.total_cogs or 0),
+                gross_profit=profit,
+                margin_pct=margin.quantize(Decimal("0.01")),
+            )
+        )
+    return result
+
+
+@router.get("/profit-per-tier", response_model=List[ProfitPerTierRow])
+def profit_per_tier(
+    *,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_user),
+    from_date: date = Query(...),
+    to_date: date = Query(...),
+) -> List[ProfitPerTierRow]:
+    _check_reports_access(current_user)
+
+    stmt = (
+        select(
+            SaleItem.tier_name_snapshot.label("tier_name"),
+            func.sum(SaleItem.quantity_sold).label("units_sold"),
+            func.sum(SaleItem.line_total).label("total_revenue"),
+            func.sum(SaleItem.line_cogs).label("total_cogs"),
+            func.sum(SaleItem.line_profit).label("gross_profit"),
+        )
+        .join(Order, Order.id == SaleItem.order_id)
+        .where(
+            SaleItem.organization_id == current_user.organization_id,
+            Order.status.in_([OrderStatus.PAID, OrderStatus.PARTIALLY_PAID]),
+            *_timestamp_range(Order.payment_confirmed_at, from_date, to_date),
+        )
+        .group_by(SaleItem.tier_name_snapshot)
+        .order_by(func.sum(SaleItem.line_profit).desc())
+    )
+    rows = db.execute(stmt).all()
+
+    result = []
+    for r in rows:
+        revenue = Decimal(r.total_revenue or 0)
+        profit = Decimal(r.gross_profit or 0)
+        margin = ((profit / revenue) * 100) if revenue > 0 else Decimal("0")
+        result.append(
+            ProfitPerTierRow(
+                tier_name=r.tier_name,
+                units_sold=Decimal(r.units_sold or 0),
+                total_revenue=revenue,
+                total_cogs=Decimal(r.total_cogs or 0),
+                gross_profit=profit,
+                margin_pct=margin.quantize(Decimal("0.01")),
+            )
+        )
+    return result
+
+
+# -----------------------------------------------------------------------------
+# Inventory Reports
+# -----------------------------------------------------------------------------
+@router.get("/low-stock", response_model=List[LowStockRow])
+def low_stock(
+    *,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_user),
+) -> List[LowStockRow]:
+    _check_reports_access(current_user)
+
+    stmt = (
+        select(Product)
+        .where(
+            Product.organization_id == current_user.organization_id,
+            Product.is_active == True,
+            Product.stock_quantity_base_units <= Product.reorder_level,
+        )
+        .order_by(Product.stock_quantity_base_units.asc())
+    )
+    products = db.execute(stmt).scalars().all()
+    return [
+        LowStockRow(
+            product_id=p.id,
+            product_name=p.name,
+            sku=p.sku,
+            current_stock=p.stock_quantity_base_units,
+            reorder_level=p.reorder_level,
+            shortfall=(p.reorder_level - p.stock_quantity_base_units),
+        )
+        for p in products
+    ]
+
+
+@router.get("/stock-aging", response_model=List[StockAgingRow])
+def stock_aging(
+    *,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_user),
+    min_days: int = 60,
+) -> List[StockAgingRow]:
+    _check_reports_access(current_user)
+
+    last_sale_subq = (
+        select(
+            InventoryMovement.product_id,
+            func.max(InventoryMovement.created_at).label("last_sold_at"),
+        )
+        .where(
+            InventoryMovement.organization_id == current_user.organization_id,
+            InventoryMovement.movement_type == MovementType.SALE,
+        )
+        .group_by(InventoryMovement.product_id)
+        .subquery()
+    )
+
+    stmt = (
+        select(
+            Product.id,
+            Product.name,
+            Product.sku,
+            Product.stock_quantity_base_units,
+            last_sale_subq.c.last_sold_at,
+        )
+        .outerjoin(last_sale_subq, last_sale_subq.c.product_id == Product.id)
+        .where(
+            Product.organization_id == current_user.organization_id,
+            Product.is_active == True,
+            Product.stock_quantity_base_units > 0,
+        )
+    )
+    rows = db.execute(stmt).all()
+
+    result = []
+    now = datetime.utcnow()
+    for r in rows:
+        days = None
+        if r.last_sold_at:
+            last = r.last_sold_at.replace(tzinfo=None) if r.last_sold_at.tzinfo else r.last_sold_at
+            days = (now - last).days
+        if r.last_sold_at is None or (days is not None and days >= min_days):
+            result.append(
+                StockAgingRow(
+                    product_id=r.id,
+                    product_name=r.name,
+                    sku=r.sku,
+                    current_stock=r.stock_quantity_base_units,
+                    last_sold_at=r.last_sold_at.isoformat() if r.last_sold_at else None,
+                    days_since_last_sale=days,
+                )
+            )
+
+    result.sort(
+        key=lambda x: (x.days_since_last_sale is None, x.days_since_last_sale or 0),
+        reverse=True,
+    )
+    return result
+
+
+@router.get("/returns-rate", response_model=ReturnsRateRow)
+def returns_rate(
+    *,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_user),
+    from_date: date = Query(...),
+    to_date: date = Query(...),
+) -> ReturnsRateRow:
+    _check_reports_access(current_user)
+
+    sales = Decimal(
+        db.execute(
+            select(func.coalesce(func.sum(Order.total), 0)).where(
+                Order.organization_id == current_user.organization_id,
+                Order.status.in_([OrderStatus.PAID, OrderStatus.PARTIALLY_PAID]),
+                *_timestamp_range(Order.payment_confirmed_at, from_date, to_date),
+            )
+        ).scalar() or 0
+    )
+
+    returns = Decimal(
+        db.execute(
+            select(func.coalesce(func.sum(Return.refund_amount), 0)).where(
+                Return.organization_id == current_user.organization_id,
+                *_timestamp_range(Return.created_at, from_date, to_date),
+            )
+        ).scalar() or 0
+    )
+
+    rate = ((returns / sales) * 100) if sales > 0 else Decimal("0")
+
+    return ReturnsRateRow(
+        from_date=from_date.isoformat(),
+        to_date=to_date.isoformat(),
+        total_sales=sales,
+        total_returns=returns,
+        returns_rate_pct=rate.quantize(Decimal("0.01")),
+    )
+
+
+@router.get("/wastage-by-reason", response_model=List[WastageByReasonRow])
+def wastage_by_reason(
+    *,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_user),
+    from_date: date = Query(...),
+    to_date: date = Query(...),
+) -> List[WastageByReasonRow]:
+    _check_reports_access(current_user)
+
+    stmt = (
+        select(
+            WastageLog.reason_category.label("reason"),
+            func.sum(WastageLog.base_unit_quantity).label("total_quantity"),
+            func.sum(WastageLog.financial_loss).label("total_loss"),
+        )
+        .where(
+            WastageLog.organization_id == current_user.organization_id,
+            *_timestamp_range(WastageLog.created_at, from_date, to_date),
+        )
+        .group_by(WastageLog.reason_category)
+        .order_by(func.sum(WastageLog.financial_loss).desc())
+    )
+    rows = db.execute(stmt).all()
+
+    return [
+        WastageByReasonRow(
+            reason=r.reason.value if hasattr(r.reason, "value") else str(r.reason),
+            total_quantity=Decimal(r.total_quantity or 0),
+            total_loss=Decimal(r.total_loss or 0),
+        )
+        for r in rows
+    ]
+
+
+# -----------------------------------------------------------------------------
+# Financial Reports
+# -----------------------------------------------------------------------------
+@router.get("/profit-and-loss", response_model=ProfitAndLossResponse)
+def profit_and_loss(
+    *,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_user),
+    from_date: date = Query(...),
+    to_date: date = Query(...),
+) -> ProfitAndLossResponse:
+    """
+    THE master report. Revenue, COGS, gross profit, expenses, net profit.
+    """
+    _check_reports_access(current_user)
+
+    # 1. Revenue + COGS from Orders
+    order_totals = db.execute(
+        select(
+            func.coalesce(func.sum(Order.total), 0).label("revenue"),
+            func.coalesce(func.sum(Order.total_cogs), 0).label("cogs"),
+        ).where(
+            Order.organization_id == current_user.organization_id,
+            Order.status.in_([OrderStatus.PAID, OrderStatus.PARTIALLY_PAID]),
+            *_timestamp_range(Order.payment_confirmed_at, from_date, to_date),
+        )
+    ).one()
+
+    revenue = Decimal(order_totals.revenue or 0)
+    cogs = Decimal(order_totals.cogs or 0)
+    gross_profit = revenue - cogs
+    gross_margin = ((gross_profit / revenue) * 100) if revenue > 0 else Decimal("0")
+
+    # 2. Wastage loss
+    wastage_loss = Decimal(
+        db.execute(
+            select(func.coalesce(func.sum(WastageLog.financial_loss), 0)).where(
+                WastageLog.organization_id == current_user.organization_id,
+                *_timestamp_range(WastageLog.created_at, from_date, to_date),
+            )
+        ).scalar() or 0
+    )
+
+    # 3. Repair costs (parts consumed) and revenue (labor)
+    repair_row = db.execute(
+        select(
+            func.coalesce(func.sum(Repair.parts_cost), 0).label("parts"),
+            func.coalesce(func.sum(Repair.labor_cost), 0).label("labor"),
+        ).where(
+            Repair.organization_id == current_user.organization_id,
+            Repair.is_under_warranty == False,
+            *_timestamp_range(Repair.received_at, from_date, to_date),
+        )
+    ).one()
+
+    repair_parts = Decimal(repair_row.parts or 0)
+    repair_labor = Decimal(repair_row.labor or 0)
+
+    # 4. Operating expenses (NEW)
+    operating_expenses = Decimal(
+        db.execute(
+            select(func.coalesce(func.sum(Expense.amount), 0)).where(
+                Expense.organization_id == current_user.organization_id,
+                Expense.expense_date >= from_date,
+                Expense.expense_date <= to_date,
+            )
+        ).scalar() or 0
+    )
+
+    # 5. Net expenses = wastage + repair parts + operating expenses
+    net_expenses = wastage_loss + repair_parts + operating_expenses
+
+    # 6. Net profit = gross profit + repair labor revenue - expenses
+    net_profit = gross_profit + repair_labor - net_expenses
+    net_margin = ((net_profit / revenue) * 100) if revenue > 0 else Decimal("0")
+
+    return ProfitAndLossResponse(
+        from_date=from_date.isoformat(),
+        to_date=to_date.isoformat(),
+        revenue=revenue,
+        cogs=cogs,
+        gross_profit=gross_profit,
+        gross_margin_pct=gross_margin.quantize(Decimal("0.01")),
+        wastage_loss=wastage_loss,
+        repair_parts_cost=repair_parts,
+        repair_labor_revenue=repair_labor,
+        operating_expenses=operating_expenses, # <-- ADDED
+        net_expenses=net_expenses,
+        net_profit=net_profit,
+        net_margin_pct=net_margin.quantize(Decimal("0.01")),
+    )
+
+
+@router.get("/repair-pnl", response_model=List[RepairPnLRow])
+def repair_pnl(
+    *,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_user),
+    from_date: date = Query(...),
+    to_date: date = Query(...),
+) -> List[RepairPnLRow]:
+    """Profit/loss per repair — shows which repairs make money vs lose money."""
+    _check_reports_access(current_user)
+
+    stmt = (
+        select(Repair, Product.name.label("product_name"))
+        .join(Product, Product.id == Repair.product_id)
+        .where(
+            Repair.organization_id == current_user.organization_id,
+            *_timestamp_range(Repair.received_at, from_date, to_date),
+        )
+        .order_by(Repair.received_at.desc())
+    )
+    rows = db.execute(stmt).all()
+
+    result = []
+    for repair, product_name in rows:
+        if repair.is_under_warranty:
+            profit = -(repair.parts_cost or Decimal("0"))
+        else:
+            profit = (repair.amount_paid or Decimal("0")) - (repair.total_cost or Decimal("0"))
+
+        result.append(
+            RepairPnLRow(
+                repair_number=repair.repair_number,
+                product_name=product_name,
+                status=repair.status.value if hasattr(repair.status, "value") else str(repair.status),
+                is_under_warranty=repair.is_under_warranty,
+                labor_cost=repair.labor_cost or Decimal("0"),
+                parts_cost=repair.parts_cost or Decimal("0"),
+                total_cost=repair.total_cost or Decimal("0"),
+                amount_paid=repair.amount_paid or Decimal("0"),
+                profit=profit,
+            )
+        )
+    return result
+
+
+@router.get("/supplier-payables", response_model=List[SupplierPayableRow])
+def supplier_payables(
+    *,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_user),
+) -> List[SupplierPayableRow]:
+    """
+    Outstanding balance owed to each supplier.
+    balance_due = total RECEIVED purchases - total amount_paid
+    """
+    _check_reports_access(current_user)
+
+    stmt = (
+        select(
+            Supplier.id,
+            Supplier.name,
+            func.coalesce(func.sum(Purchase.total_amount), 0).label("total_purchases"),
+            func.coalesce(func.sum(Purchase.amount_paid), 0).label("total_paid"),
+        )
+        .outerjoin(
+            Purchase,
+            and_(
+                Purchase.supplier_id == Supplier.id,
+                Purchase.status == "RECEIVED",
+            ),
+        )
+        .where(Supplier.organization_id == current_user.organization_id)
+        .group_by(Supplier.id, Supplier.name)
+        .order_by(Supplier.name)
+    )
+    rows = db.execute(stmt).all()
+
+    result = []
+    for r in rows:
+        total = Decimal(r.total_purchases or 0)
+        paid = Decimal(r.total_paid or 0)
+        result.append(
+            SupplierPayableRow(
+                supplier_id=r.id,
+                supplier_name=r.name,
+                total_purchases=total,
+                total_paid=paid,
+                balance_due=total - paid,
+            )
+        )
+    return result

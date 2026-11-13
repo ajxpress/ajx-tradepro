@@ -1,0 +1,116 @@
+"""
+Models package — every model import MUST be listed here so that
+Base.metadata is complete before Alembic autogenerate or create_all runs.
+
+Order of imports matters only insofar as Python needs referenced symbols
+present when a module is executed; SQLAlchemy resolves actual FK targets
+via string lookups so table creation order is handled separately.
+"""
+# ---- Phase 1A ----
+from app.models.base import Base, TenantMixin  # noqa: F401
+from app.models.enums import (  # noqa: F401
+    BusinessType,
+    CostMethod,
+    OrganizationStatus,
+    Role,
+    ROLE_LABELS_BY_BUSINESS_TYPE,
+    UnitOfMeasure,
+    MovementType,
+    OrderStatus,
+    PaymentMethod,
+    PaymentStatus,
+    SerialStatus,
+    RepairStatus,
+    ReturnStatus,
+    RestockAction,
+    WastageReason,
+    TransferStatus,
+    PurchaseStatus,
+)
+from app.models.organization import Organization  # noqa: F401
+from app.models.branch import Branch  # noqa: F401
+from app.models.user import User  # noqa: F401
+from app.models.audit_log import AuditLog  # noqa: F401
+from app.models.business_type_features import BusinessTypeFeature  # noqa: F401
+
+# ---- Phase 1B ----
+from app.models.product_category import ProductCategory  # noqa: F401
+from app.models.product import Product  # noqa: F401
+from app.models.product_price_tier import ProductPriceTier  # noqa: F401
+from app.models.product_barcode import ProductBarcode  # noqa: F401
+from app.models.inventory_movement import InventoryMovement  # noqa: F401
+from app.models.supplier import Supplier  # noqa: F401
+from app.models.purchase import Purchase, PurchaseItem  # noqa: F401
+from app.models.customer import Customer  # noqa: F401
+from app.models.order import Order, SaleItem  # noqa: F401
+from app.models.payment import Payment, PaymentAllocation  # noqa: F401
+from app.models.serial_number import SerialNumber  # noqa: F401
+from app.models.repair import Repair, RepairPart  # noqa: F401
+from app.models.returns import Return, ReturnItem  # noqa: F401
+from app.models.wastage import WastageLog  # noqa: F401
+from app.models.stock_transfer import StockTransfer, StockTransferItem  # noqa: F401
+from app.models.stock_count import StockCount, StockCountLine  # noqa: F401
+from app.models.accounting_period import AccountingPeriod  # noqa: F401
+from app.models.inventory_valuation import InventoryValuation  # noqa: F401
+from app.models.subscription_invoice import SubscriptionInvoice  # noqa: F401
+from app.models.expense import Expense  # noqa: F401
+from app.models.daily_session import DailySession  # noqa: F401
+from app.models.mpesa_transaction import MpesaTransaction  # noqa: F401
+
+__all__ = [
+    # Phase 1A
+    "Base",
+    "TenantMixin",
+    "BusinessType",
+    "CostMethod",
+    "OrganizationStatus",
+    "Role",
+    "ROLE_LABELS_BY_BUSINESS_TYPE",
+    "UnitOfMeasure",
+    "MovementType",
+    "OrderStatus",
+    "PaymentMethod",
+    "PaymentStatus",
+    "SerialStatus",
+    "RepairStatus",
+    "ReturnStatus",
+    "RestockAction",
+    "WastageReason",
+    "TransferStatus",
+    "PurchaseStatus",
+    "Organization",
+    "Branch",
+    "User",
+    "AuditLog",
+    "BusinessTypeFeature",
+    # Phase 1B
+    "ProductCategory",
+    "Product",
+    "ProductPriceTier",
+    "ProductBarcode",
+    "InventoryMovement",
+    "Supplier",
+    "Purchase",
+    "PurchaseItem",
+    "Customer",
+    "Order",
+    "SaleItem",
+    "Payment",
+    "PaymentAllocation",
+    "SerialNumber",
+    "Repair",
+    "RepairPart",
+    "Return",
+    "ReturnItem",
+    "WastageLog",
+    "StockTransfer",
+    "StockTransferItem",
+    "StockCount",
+    "StockCountLine",
+    "AccountingPeriod",
+    "InventoryValuation",
+    "SubscriptionInvoice",
+    "Expense",
+    "DailySession",
+    "MpesaTransaction",
+]
