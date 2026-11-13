@@ -17,6 +17,7 @@ from app.api.v1 import products as products_router
 from app.api.v1 import suppliers as suppliers_router
 from app.api.v1 import purchases as purchases_router
 from app.api.v1 import pos as pos_router
+from app.api.v1 import pos_held as pos_held_router
 from app.api.v1 import returns as returns_router
 from app.api.v1 import transfers as transfers_router
 from app.api.v1 import repairs as repairs_router
@@ -64,6 +65,7 @@ app.include_router(products_router.router, prefix="/api/v1")
 app.include_router(suppliers_router.router, prefix="/api/v1")
 app.include_router(purchases_router.router, prefix="/api/v1")
 app.include_router(pos_router.router, prefix="/api/v1")
+app.include_router(pos_held_router.router, prefix="/api/v1")
 app.include_router(returns_router.router, prefix="/api/v1")
 app.include_router(transfers_router.router, prefix="/api/v1")
 app.include_router(repairs_router.router, prefix="/api/v1")

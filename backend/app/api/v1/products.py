@@ -9,6 +9,7 @@ from app.api import deps
 from app.models.enums import Role
 from app.models.product import Product
 from app.models.product_price_tier import ProductPriceTier
+from app.models.product_quantity_price_tier import ProductQuantityPriceTier
 from app.models.user import User
 from app.schemas.product import (
     ProductCreate,
@@ -78,10 +79,22 @@ def create_product(
                 tier_name=tier.tier_name,
                 base_unit_quantity=tier.base_unit_quantity,
                 price=tier.price,
+                wholesale_price=tier.wholesale_price if tier.wholesale_price is not None else tier.price,
                 is_default=tier.is_default,
                 sort_order=tier.sort_order
             )
             db.add(db_tier)
+            db.flush()
+            for quantity_tier in tier.quantity_price_tiers:
+                db.add(
+                    ProductQuantityPriceTier(
+                        organization_id=current_user.organization_id,
+                        price_tier_id=db_tier.id,
+                        price_type=quantity_tier.price_type,
+                        minimum_quantity=quantity_tier.minimum_quantity,
+                        unit_price=quantity_tier.unit_price,
+                    )
+                )
 
     # 5. Handle opening stock (Uses the StockService!)
     if product_in.opening_stock_quantity and product_in.opening_stock_branch_id:
@@ -173,9 +186,67 @@ def update_product(
         raise HTTPException(status_code=404, detail="Product not found")
 
     # Update fields if provided
-    update_data = product_in.model_dump(exclude_unset=True)
+    update_data = product_in.model_dump(exclude_unset=True, exclude={"price_tiers"})
     for field, value in update_data.items():
         setattr(product, field, value)
+
+    if product_in.price_tiers is not None:
+        existing_tiers = {str(tier.id): tier for tier in product.price_tiers}
+        retained_tier_ids = set()
+
+        for tier_data in product_in.price_tiers:
+            tier_fields = tier_data.model_dump(exclude={"id", "quantity_price_tiers"})
+            if tier_data.id is not None:
+                tier = existing_tiers.get(str(tier_data.id))
+                if tier is None:
+                    raise HTTPException(status_code=400, detail="Price tier does not belong to this product")
+                retained_tier_ids.add(str(tier.id))
+                for field, value in tier_fields.items():
+                    setattr(tier, field, value)
+                if tier.wholesale_price is None:
+                    tier.wholesale_price = tier.price
+            else:
+                tier = ProductPriceTier(
+                    organization_id=current_user.organization_id,
+                    product_id=product.id,
+                    wholesale_price=(
+                        tier_fields["wholesale_price"]
+                        if tier_fields["wholesale_price"] is not None
+                        else tier_fields["price"]
+                    ),
+                    **tier_fields,
+                )
+                db.add(tier)
+                db.flush()
+                retained_tier_ids.add(str(tier.id))
+
+            existing_quantity_tiers = {str(item.id): item for item in tier.quantity_price_tiers}
+            retained_quantity_ids = set()
+            for quantity_data in tier_data.quantity_price_tiers:
+                quantity_fields = quantity_data.model_dump(exclude={"id"})
+                if quantity_data.id is not None:
+                    quantity_tier = existing_quantity_tiers.get(str(quantity_data.id))
+                    if quantity_tier is None:
+                        raise HTTPException(status_code=400, detail="Quantity price tier does not belong to this product tier")
+                    for field, value in quantity_fields.items():
+                        setattr(quantity_tier, field, value)
+                else:
+                    quantity_tier = ProductQuantityPriceTier(
+                        organization_id=current_user.organization_id,
+                        price_tier_id=tier.id,
+                        **quantity_fields,
+                    )
+                    db.add(quantity_tier)
+                    db.flush()
+                retained_quantity_ids.add(str(quantity_tier.id))
+
+            for quantity_id, quantity_tier in existing_quantity_tiers.items():
+                if quantity_id not in retained_quantity_ids:
+                    db.delete(quantity_tier)
+
+        for tier_id, tier in existing_tiers.items():
+            if tier_id not in retained_tier_ids:
+                db.delete(tier)
 
     db.commit()
     db.refresh(product)

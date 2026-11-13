@@ -72,7 +72,7 @@ def sales_summary(
     row = db.execute(
         select(
             func.count(Order.id).label("total_orders"),
-            func.coalesce(func.sum(Order.total), 0).label("total_sales"),
+            func.coalesce(func.sum(Order.subtotal - Order.discount_total), 0).label("total_sales"),
             func.coalesce(func.sum(Order.total_cogs), 0).label("total_cogs"),
             func.coalesce(func.sum(Order.gross_profit), 0).label("gross_profit"),
         ).where(and_(*filters))
@@ -344,7 +344,7 @@ def returns_rate(
 
     sales = Decimal(
         db.execute(
-            select(func.coalesce(func.sum(Order.total), 0)).where(
+            select(func.coalesce(func.sum(Order.subtotal - Order.discount_total), 0)).where(
                 Order.organization_id == current_user.organization_id,
                 Order.status.in_([OrderStatus.PAID, OrderStatus.PARTIALLY_PAID]),
                 *_timestamp_range(Order.payment_confirmed_at, from_date, to_date),
@@ -426,7 +426,7 @@ def profit_and_loss(
     # 1. Revenue + COGS from Orders
     order_totals = db.execute(
         select(
-            func.coalesce(func.sum(Order.total), 0).label("revenue"),
+            func.coalesce(func.sum(Order.subtotal - Order.discount_total), 0).label("revenue"),
             func.coalesce(func.sum(Order.total_cogs), 0).label("cogs"),
         ).where(
             Order.organization_id == current_user.organization_id,

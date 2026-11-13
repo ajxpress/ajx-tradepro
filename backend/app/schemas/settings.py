@@ -1,9 +1,29 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Optional
+from typing import Dict, Optional
 
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, field_validator
+
+
+class DiscountPolicy(BaseModel):
+    role_max_percent: Dict[str, Decimal] = Field(
+        default_factory=lambda: {
+            "CASHIER": Decimal("5"),
+            "MANAGER": Decimal("30"),
+            "OWNER": Decimal("100"),
+        }
+    )
+
+    @field_validator("role_max_percent")
+    @classmethod
+    def validate_role_limits(cls, value: Dict[str, Decimal]) -> Dict[str, Decimal]:
+        allowed_roles = {"CASHIER", "MANAGER", "OWNER"}
+        if set(value) - allowed_roles:
+            raise ValueError("Discount limits may only be set for CASHIER, MANAGER, and OWNER")
+        if any(limit < 0 or limit > 100 for limit in value.values()):
+            raise ValueError("Discount limits must be between 0 and 100 percent")
+        return value
 
 
 class OrganizationSettings(BaseModel):
@@ -21,6 +41,7 @@ class OrganizationSettings(BaseModel):
     receipt_header: Optional[str] = None
     receipt_footer: str = "Asante! Karibu tena."
     show_tax_pin: bool = True
+    discount_policy: DiscountPolicy = Field(default_factory=DiscountPolicy)
     
     # M-Pesa
     mpesa_enabled: bool = False
@@ -50,6 +71,7 @@ class OrganizationSettingsUpdate(BaseModel):
     receipt_header: Optional[str] = None
     receipt_footer: Optional[str] = None
     show_tax_pin: Optional[bool] = None
+    discount_policy: Optional[DiscountPolicy] = None
     
     # M-Pesa
     mpesa_enabled: Optional[bool] = None

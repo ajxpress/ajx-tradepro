@@ -43,6 +43,10 @@ class Order(Base, TenantMixin):
     total: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=Decimal("0.00"))
     total_cogs: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=Decimal("0.00"))
     gross_profit: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=Decimal("0.00"))
+    discount_approved_by_user_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    discount_approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     payment_confirmed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     cancelled_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -50,6 +54,10 @@ class Order(Base, TenantMixin):
         PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     cancelled_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    # Held-order bookkeeping. NULL when the order is not currently held.
+    held_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    hold_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
@@ -70,10 +78,13 @@ class SaleItem(Base, TenantMixin):
         PGUUID(as_uuid=True), ForeignKey("product_price_tiers.id", ondelete="SET NULL"), nullable=True
     )
     tier_name_snapshot: Mapped[str] = mapped_column(String(60), nullable=False)
+    price_type_snapshot: Mapped[str] = mapped_column(String(12), nullable=False, default="RETAIL")
 
     base_unit_quantity: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
     quantity_sold: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
     unit_price: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    original_unit_price: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=Decimal("0.00"))
+    final_unit_price: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False, default=Decimal("0.000000"))
     line_total: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
 
     cost_per_base_unit_snapshot: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)

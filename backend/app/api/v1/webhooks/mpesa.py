@@ -53,9 +53,9 @@ async def stk_callback(
             return {"ResultCode": 0, "ResultDesc": "Accepted"}
 
         transaction = db.scalar(
-            select(MpesaTransaction).where(
-                MpesaTransaction.checkout_request_id == checkout_request_id
-            )
+            select(MpesaTransaction)
+            .where(MpesaTransaction.checkout_request_id == checkout_request_id)
+            .with_for_update()
         )
 
         if transaction is None:

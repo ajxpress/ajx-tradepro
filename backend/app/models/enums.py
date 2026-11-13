@@ -1,6 +1,9 @@
 import enum
 
 
+# =============================================================================
+# Business type / organization
+# =============================================================================
 class BusinessType(str, enum.Enum):
     WHOLESALE_RETAIL = "WHOLESALE_RETAIL"
     ELECTRONICS = "ELECTRONICS"
@@ -22,6 +25,9 @@ class OrganizationStatus(str, enum.Enum):
     CANCELLED = "CANCELLED"
 
 
+# =============================================================================
+# Roles
+# =============================================================================
 class Role(str, enum.Enum):
     SUPER_ADMIN = "SUPER_ADMIN"
     OWNER = "OWNER"
@@ -33,7 +39,7 @@ class Role(str, enum.Enum):
     ACCOUNTANT = "ACCOUNTANT"
 
 
-# Display labels per business type — used by UI, not logic
+# Display labels per business type — used by UI, not logic.
 ROLE_LABELS_BY_BUSINESS_TYPE: dict[str, dict[str, str]] = {
     BusinessType.WHOLESALE_RETAIL.value: {
         Role.SALES_REP.value: "Sales Rep",
@@ -68,45 +74,9 @@ ROLE_LABELS_BY_BUSINESS_TYPE: dict[str, dict[str, str]] = {
 }
 
 
-# === EXISTING (keep these) ===
-class BusinessType(str, enum.Enum):
-    WHOLESALE_RETAIL = "WHOLESALE_RETAIL"
-    ELECTRONICS = "ELECTRONICS"
-    HARDWARE = "HARDWARE"
-    AGROVET = "AGROVET"
-    SUPERMARKET = "SUPERMARKET"
-    GENERAL_RETAIL = "GENERAL_RETAIL"
-
-
-class CostMethod(str, enum.Enum):
-    WEIGHTED_AVERAGE = "WEIGHTED_AVERAGE"
-    FIFO = "FIFO"
-
-
-class OrganizationStatus(str, enum.Enum):
-    ACTIVE = "ACTIVE"
-    SUSPENDED = "SUSPENDED"
-    TRIAL = "TRIAL"
-    CANCELLED = "CANCELLED"
-
-
-class Role(str, enum.Enum):
-    SUPER_ADMIN = "SUPER_ADMIN"
-    OWNER = "OWNER"
-    MANAGER = "MANAGER"
-    CASHIER = "CASHIER"
-    SALES_REP = "SALES_REP"
-    WAREHOUSE = "WAREHOUSE"
-    STOREKEEPER = "STOREKEEPER"
-    ACCOUNTANT = "ACCOUNTANT"
-
-
-ROLE_LABELS_BY_BUSINESS_TYPE: dict[str, dict[str, str]] = {
-    # ... keep existing ...
-}
-
-
-# === NEW (Phase 1B) ===
+# =============================================================================
+# Units and inventory movement
+# =============================================================================
 class UnitOfMeasure(str, enum.Enum):
     PCS = "PCS"        # pieces
     KG = "KG"
@@ -132,14 +102,23 @@ class MovementType(str, enum.Enum):
     STOCK_COUNT = "STOCK_COUNT"
 
 
+# =============================================================================
+# Orders / pricing / payments
+# =============================================================================
 class OrderStatus(str, enum.Enum):
     DRAFT = "DRAFT"
+    PENDING_APPROVAL = "PENDING_APPROVAL"
     PENDING_PAYMENT = "PENDING_PAYMENT"
     PAID = "PAID"
     PARTIALLY_PAID = "PARTIALLY_PAID"
     CANCELLED = "CANCELLED"
     REFUNDED = "REFUNDED"
     PARTIALLY_REFUNDED = "PARTIALLY_REFUNDED"
+
+
+class PriceType(str, enum.Enum):
+    RETAIL = "RETAIL"
+    WHOLESALE = "WHOLESALE"
 
 
 class PaymentMethod(str, enum.Enum):
@@ -159,6 +138,9 @@ class PaymentStatus(str, enum.Enum):
     REVERSED = "REVERSED"
 
 
+# =============================================================================
+# Serial numbers / repairs / returns
+# =============================================================================
 class SerialStatus(str, enum.Enum):
     IN_STOCK = "IN_STOCK"
     SOLD = "SOLD"
@@ -201,6 +183,9 @@ class WastageReason(str, enum.Enum):
     OTHER = "OTHER"
 
 
+# =============================================================================
+# Transfers / purchases
+# =============================================================================
 class TransferStatus(str, enum.Enum):
     PENDING = "PENDING"
     IN_TRANSIT = "IN_TRANSIT"

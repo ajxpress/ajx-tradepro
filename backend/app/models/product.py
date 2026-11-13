@@ -47,6 +47,7 @@ class Product(Base, TenantMixin):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     tax_rate: Mapped[Decimal] = mapped_column(Numeric(6, 4), nullable=False, default=Decimal("0.0000"))
     reorder_level: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False, default=Decimal("0"))
+    minimum_wholesale_quantity: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 6), nullable=True)
 
     # --- Stock cache (derived from inventory_movements; source of truth is the ledger) ---
     stock_quantity_base_units: Mapped[Decimal] = mapped_column(

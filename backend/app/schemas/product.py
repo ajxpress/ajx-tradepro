@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import List, Optional
+from typing import List, Literal, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, Field, ConfigDict, field_validator
@@ -12,12 +12,31 @@ from app.models.enums import UnitOfMeasure
 # -----------------------------------------------------------------------------
 # Product Price Tiers
 # -----------------------------------------------------------------------------
+class ProductQuantityPriceTierBase(BaseModel):
+    price_type: Literal["RETAIL", "WHOLESALE"]
+    minimum_quantity: Decimal = Field(..., gt=0)
+    unit_price: Decimal = Field(..., ge=0)
+
+
+class ProductQuantityPriceTierCreate(ProductQuantityPriceTierBase):
+    id: Optional[UUID] = None
+
+
+class ProductQuantityPriceTierResponse(ProductQuantityPriceTierBase):
+    id: UUID
+    price_tier_id: UUID
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class ProductPriceTierBase(BaseModel):
     tier_name: str = Field(..., max_length=60)
     base_unit_quantity: Decimal = Field(..., gt=0)
     price: Decimal = Field(..., ge=0)
+    wholesale_price: Optional[Decimal] = Field(None, ge=0)
     is_default: bool = False
     sort_order: int = 0
+    quantity_price_tiers: List[ProductQuantityPriceTierCreate] = Field(default_factory=list)
 
 
 class ProductPriceTierCreate(ProductPriceTierBase):
@@ -27,6 +46,7 @@ class ProductPriceTierCreate(ProductPriceTierBase):
 class ProductPriceTierResponse(ProductPriceTierBase):
     id: UUID
     product_id: UUID
+    quantity_price_tiers: List[ProductQuantityPriceTierResponse] = Field(default_factory=list)
     
     model_config = ConfigDict(from_attributes=True)
 
@@ -52,6 +72,7 @@ class ProductBase(BaseModel):
     warranty_period_days: int = Field(0, ge=0)
     tax_rate: Decimal = Field(Decimal("0.0000"), ge=0, le=1)
     reorder_level: Decimal = Field(Decimal("0"), ge=0)
+    minimum_wholesale_quantity: Optional[Decimal] = Field(None, gt=0)
     
     @field_validator("quantity_precision")
     @classmethod
@@ -86,6 +107,8 @@ class ProductUpdate(BaseModel):
     warranty_period_days: Optional[int] = Field(None, ge=0)
     tax_rate: Optional[Decimal] = Field(None, ge=0, le=1)
     reorder_level: Optional[Decimal] = Field(None, ge=0)
+    minimum_wholesale_quantity: Optional[Decimal] = Field(None, gt=0)
+    price_tiers: Optional[List[ProductPriceTierCreate]] = None
     
     is_active: Optional[bool] = None
 

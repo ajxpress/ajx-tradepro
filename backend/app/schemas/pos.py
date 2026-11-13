@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from datetime import datetime, date
 from decimal import Decimal
-from typing import List, Optional
+from typing import List, Literal, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, Field, ConfigDict
 
-from app.models.enums import OrderStatus, PaymentMethod
+from app.models.enums import OrderStatus, PaymentMethod, PriceType
 
 
 # -----------------------------------------------------------------------------
@@ -42,12 +42,34 @@ class CartSession(BaseModel):
 # -----------------------------------------------------------------------------
 # Checkout
 # -----------------------------------------------------------------------------
+class DiscountSpec(BaseModel):
+    type: Literal["FIXED", "PERCENTAGE"]
+    value: Decimal = Field(..., gt=0)
+
+
+class CheckoutItemRequest(BaseModel):
+    product_id: Optional[UUID] = None
+    barcode: Optional[str] = None
+    tier_id: UUID
+    quantity: Decimal = Field(..., gt=0)
+    serial_number: Optional[str] = None
+    discount: Optional[DiscountSpec] = None
+
+
 class CheckoutRequest(BaseModel):
     """Transition a cart into a PENDING_PAYMENT order."""
     cart_session_id: str
     customer_id: Optional[UUID] = None
+    price_type: PriceType = PriceType.RETAIL
+    order_discount: Optional[DiscountSpec] = None
+    # Kept for older clients; it is validated and calculated server-side as a fixed discount.
     discount_total: Decimal = Field(Decimal("0"), ge=0)
-    items: List[dict] = []  # <--- ADD THIS LINE
+    items: List[CheckoutItemRequest] = Field(default_factory=list)
+
+
+class DiscountApprovalRequest(BaseModel):
+    manager_email: str = Field(..., min_length=3, max_length=200)
+    manager_password: str = Field(..., min_length=1, max_length=200)
 
 
 class CheckoutResponse(BaseModel):
@@ -60,6 +82,7 @@ class CheckoutResponse(BaseModel):
     total: Decimal
     total_cogs: Decimal
     gross_profit: Decimal
+    discount_approved_by_user_id: Optional[UUID] = None
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
@@ -91,6 +114,10 @@ class ReceiptLine(BaseModel):
     tier_name: str
     quantity: Decimal
     unit_price: Decimal
+    original_unit_price: Decimal
+    final_unit_price: Decimal
+    discount_amount: Decimal
+    price_type: PriceType
     line_total: Decimal
     serial_number: Optional[str] = None
     warranty_until: Optional[date] = None
@@ -111,6 +138,7 @@ class ReceiptResponse(BaseModel):
     tax_total: Decimal
     total: Decimal
     paid: Decimal
+    credit_charged: Decimal = Decimal("0.00")
     change: Decimal
     payment_method: str
     payment_reference: Optional[str] = None         # NEW — for M-Pesa

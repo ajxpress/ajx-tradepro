@@ -52,14 +52,8 @@ def update_settings(
     
     # Merge new settings into existing
     current_settings = dict(org.settings or {})
-    update_data = payload.model_dump(exclude_unset=True)
-    
-    # Convert Decimal to str for JSONB storage
-    for key, value in update_data.items():
-        if hasattr(value, "__str__") and value.__class__.__name__ == "Decimal":
-            current_settings[key] = str(value)
-        else:
-            current_settings[key] = value
+    update_data = payload.model_dump(exclude_unset=True, mode="json")
+    current_settings.update(update_data)
     
     org.settings = current_settings
     db.commit()
