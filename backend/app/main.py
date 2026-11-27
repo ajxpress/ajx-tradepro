@@ -23,7 +23,6 @@ from app.api.v1 import transfers as transfers_router
 from app.api.v1 import repairs as repairs_router
 from app.api.v1 import warranty as warranty_router
 from app.api.v1 import reports as reports_router
-from app.api.v1 import subscription as subscription_router
 from app.api.v1 import categories as categories_router
 from app.api.v1 import wastage as wastage_router
 from app.api.v1 import expenses as expenses_router
@@ -31,8 +30,16 @@ from app.api.v1 import daily_sessions as daily_sessions_router
 from app.api.v1 import customers as customers_router
 from app.api.v1 import settings as settings_router
 from app.api.v1.webhooks import mpesa as mpesa_webhooks_router
+from app.api.v1 import payroll as payroll_router
+from app.api.v1 import permissions as permissions_router
+from app.api.v1 import impersonation as impersonation_router
+from app.api.v1 import subscriptions as subscription_router
+from app.api.v1 import platform as platform_router
+from app.api.v1 import audit as audit_router
+from app.api.v1 import stock as stock_router
+from app.api.v1 import branch_payment_channels
 
-
+from app.core.audit_listener import register_audit_listeners
 
 
 app = FastAPI(
@@ -52,33 +59,54 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Subscription guard — runs AFTER CORS in the middleware chain
+# Subscription guard middleware (runs per-request, before routes)
 app.add_middleware(SubscriptionGuardMiddleware)
 
 register_exception_handlers(app)
 
+# Register global audit listeners (fires on every DB insert/update/delete)
+register_audit_listeners()
+
+# ============================================================
+# Always-allowed routes (login, org info, payments, admin, settings)
+# These work even when the tenant's subscription is expired/suspended.
+# ============================================================
 app.include_router(auth_router.router, prefix="/api/v1")
 app.include_router(orgs_router.router, prefix="/api/v1")
 app.include_router(branches_router.router, prefix="/api/v1")
 app.include_router(users_router.router, prefix="/api/v1")
-app.include_router(products_router.router, prefix="/api/v1")
-app.include_router(suppliers_router.router, prefix="/api/v1")
-app.include_router(purchases_router.router, prefix="/api/v1")
-app.include_router(pos_router.router, prefix="/api/v1")
-app.include_router(pos_held_router.router, prefix="/api/v1")
-app.include_router(returns_router.router, prefix="/api/v1")
-app.include_router(transfers_router.router, prefix="/api/v1")
-app.include_router(repairs_router.router, prefix="/api/v1")
-app.include_router(warranty_router.router, prefix="/api/v1")
-app.include_router(reports_router.router, prefix="/api/v1")
-app.include_router(subscription_router.router, prefix="/api/v1")
-app.include_router(categories_router.router, prefix="/api/v1")
-app.include_router(wastage_router.router, prefix="/api/v1")
-app.include_router(expenses_router.router, prefix="/api/v1")
-app.include_router(daily_sessions_router.router, prefix="/api/v1")
 app.include_router(customers_router.router, prefix="/api/v1")
 app.include_router(settings_router.router, prefix="/api/v1")
 app.include_router(mpesa_webhooks_router.router, prefix="/api/v1")
+app.include_router(daily_sessions_router.router, prefix="/api/v1")
+app.include_router(permissions_router.router, prefix="/api/v1")
+app.include_router(impersonation_router.router, prefix="/api/v1")
+app.include_router(subscription_router.router, prefix="/api/v1")
+app.include_router(platform_router.router, prefix="/api/v1")
+# NEW: branch payment channel configuration — settings-level, always allowed
+app.include_router(branch_payment_channels.router, prefix="/api/v1")
+
+# ============================================================
+# Tenant operational routes — blocked when subscription expired/suspended
+# ============================================================
+_operational = [Depends(deps.require_operational_access)]
+
+app.include_router(pos_router.router, prefix="/api/v1", dependencies=_operational)
+app.include_router(pos_held_router.router, prefix="/api/v1", dependencies=_operational)
+app.include_router(products_router.router, prefix="/api/v1", dependencies=_operational)
+app.include_router(categories_router.router, prefix="/api/v1", dependencies=_operational)
+app.include_router(suppliers_router.router, prefix="/api/v1", dependencies=_operational)
+app.include_router(purchases_router.router, prefix="/api/v1", dependencies=_operational)
+app.include_router(returns_router.router, prefix="/api/v1", dependencies=_operational)
+app.include_router(transfers_router.router, prefix="/api/v1", dependencies=_operational)
+app.include_router(repairs_router.router, prefix="/api/v1", dependencies=_operational)
+app.include_router(warranty_router.router, prefix="/api/v1", dependencies=_operational)
+app.include_router(reports_router.router, prefix="/api/v1", dependencies=_operational)
+app.include_router(wastage_router.router, prefix="/api/v1", dependencies=_operational)
+app.include_router(expenses_router.router, prefix="/api/v1", dependencies=_operational)
+app.include_router(payroll_router.router, prefix="/api/v1", dependencies=_operational)
+app.include_router(audit_router.router, prefix="/api/v1", dependencies=_operational)
+app.include_router(stock_router.router, prefix="/api/v1", dependencies=_operational)
 
 
 @app.get("/health", tags=["system"])

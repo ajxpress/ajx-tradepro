@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal
 from typing import List, Optional
 from uuid import UUID
@@ -87,6 +88,7 @@ class ProfitAndLossResponse(BaseModel):
     wastage_loss: Decimal
     repair_parts_cost: Decimal
     repair_labor_revenue: Decimal
+    operating_expenses: Decimal  # <-- Added to match your report logic
     net_expenses: Decimal
     net_profit: Decimal
     net_margin_pct: Decimal
@@ -110,3 +112,34 @@ class SupplierPayableRow(BaseModel):
     total_purchases: Decimal
     total_paid: Decimal
     balance_due: Decimal
+
+
+# ---------------------------------------------------------------------------
+# Stage B: Daily Financial Intelligence
+# ---------------------------------------------------------------------------
+class PaymentMethodSummary(BaseModel):
+    method: str
+    amount: Decimal
+    count: int
+
+
+class DailyFinancialSummary(BaseModel):
+    date: date
+    total_revenue: Decimal
+    gross_profit: Decimal
+    
+    # Tender breakdown
+    cash_collected: Decimal
+    mpesa_collected: Decimal
+    card_collected: Decimal
+    bank_collected: Decimal
+    credit_issued: Decimal
+    
+    # Adjustments
+    total_discounts: Decimal
+    total_returns: Decimal
+    total_expenses: Decimal
+    
+    # Reconciliation
+    expected_cash_in_drawer: Decimal
+    payment_methods: List[PaymentMethodSummary]

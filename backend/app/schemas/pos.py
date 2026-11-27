@@ -54,12 +54,14 @@ class CheckoutItemRequest(BaseModel):
     quantity: Decimal = Field(..., gt=0)
     serial_number: Optional[str] = None
     discount: Optional[DiscountSpec] = None
+    price_type: Optional[PriceType] = None  # Per-line override
 
 
 class CheckoutRequest(BaseModel):
     """Transition a cart into a PENDING_PAYMENT order."""
     cart_session_id: str
     customer_id: Optional[UUID] = None
+    # Kept as fallback for older clients that don't send per-line price_type
     price_type: PriceType = PriceType.RETAIL
     order_discount: Optional[DiscountSpec] = None
     # Kept for older clients; it is validated and calculated server-side as a fixed discount.
@@ -96,6 +98,13 @@ class PaymentRequest(BaseModel):
     amount: Decimal = Field(..., gt=0)
     payment_reference: Optional[str] = None  # For M-Pesa: phone number, for cash: None
     idempotency_key: str  # Client-generated UUID to prevent duplicate charges
+    # NEW: payment channel detail (TILL / PAYBILL / POCHI etc.)
+    # Used by Daily Sessions to reconcile per-channel expected balances.
+    payment_method_detail: Optional[str] = Field(
+        None,
+        max_length=200,
+        description="Provider/channel detail: TILL / PAYBILL / POCHI, etc.",
+    )
 
 
 class PaymentResponse(BaseModel):
@@ -125,9 +134,9 @@ class ReceiptLine(BaseModel):
 
 class ReceiptResponse(BaseModel):
     organization_name: str
-    organization_phone: Optional[str] = None        # NEW
-    organization_address: Optional[str] = None      # NEW
-    organization_tax_pin: Optional[str] = None      # NEW
+    organization_phone: Optional[str] = None
+    organization_address: Optional[str] = None
+    organization_tax_pin: Optional[str] = None
     branch_name: str
     cashier_name: str
     order_code: str
@@ -141,4 +150,11 @@ class ReceiptResponse(BaseModel):
     credit_charged: Decimal = Decimal("0.00")
     change: Decimal
     payment_method: str
-    payment_reference: Optional[str] = None         # NEW — for M-Pesa
+    payment_reference: Optional[str] = None
+    
+    # Branch Receipt Settings
+    header_text: Optional[str] = None
+    footer_text: Optional[str] = None
+    paper_size: Optional[str] = "80mm"
+    show_tax_pin: bool = True
+    show_cashier_name: bool = True

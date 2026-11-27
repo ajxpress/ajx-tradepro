@@ -1,0 +1,45 @@
+/* --- Print Styles --- */
+@media print {
+
+    /* 1. Hide everything on the page by default */
+    body * {
+        visibility: hidden;
+    }
+
+    /* 2. Show ONLY the receipt and its children */
+    .print-receipt,
+    .print-receipt * {
+        visibility: visible;
+    }
+
+    /* 3. Position the receipt at the top-left of the printed page */
+    .print-receipt {
+        position: absolute;
+        left: 0;
+        top: 0;
+        box-shadow: none !important;
+        margin: 0 !important;
+        border: none !important;
+        width: 100% !important;
+        max-width: 80mm !important;
+        /* Default thermal width */
+        font-family: 'Courier New', monospace !important;
+        font-size: 12px !important;
+        color: #000 !important;
+        background: #fff !important;
+    }
+
+    /* 4. Force the modal overlay to be transparent in print */
+    .fixed {
+        position: absolute !important;
+        inset: 0 !important;
+        background: transparent !important;
+        padding: 0 !important;
+    }
+
+    /* 5. Hide the action buttons and the modal header */
+    .print-receipt .flex.justify-end,
+    .print-receipt .print-hide {
+        display: none !important;
+    }
+}

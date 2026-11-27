@@ -1,15 +1,35 @@
+import { useAuthStore } from "@/lib/auth";
 import { invalidateCache, useCachedFetch } from "@/lib/useCache";
-import { AlertCircle, Search, ShoppingCart, Trash2 } from "lucide-react";
+import { AlertCircle, Barcode, Lock, Search, ShoppingCart, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { api, extractErrorMessage } from "../../lib/api";
 import CheckoutModal from "./CheckoutModal";
+import { HeldOrdersDrawer, type HeldOrderDetail } from "./HeldOrdersDrawer";
 import "./POSPage.css";
+import TierSelectionModal from "./TierSelectionModal";
 
 type Tier = {
   id: string;
   tier_name: string;
   base_unit_quantity: string;
   price: string;
+  wholesale_price?: string | null;
   is_default: boolean;
+  quantity_price_tiers?: QuantityPriceTier[];
+};
+
+type PriceType = "RETAIL" | "WHOLESALE";
+type DiscountType = "FIXED" | "PERCENTAGE";
+
+type QuantityPriceTier = {
+  price_type: PriceType;
+  minimum_quantity: string;
+  unit_price: string;
+};
+
+type DiscountDraft = {
+  type: DiscountType;
+  value: string;
 };
 
 type Product = {
@@ -18,8 +38,10 @@ type Product = {
   sku: string;
   base_unit: string;
   stock_quantity_base_units: string;
+  minimum_wholesale_quantity?: string | null;
   price_tiers: Tier[];
   tax_rate: string;
+  barcodes?: { id: string; barcode: string }[];
 };
 
 type CartLine = {
@@ -28,21 +50,117 @@ type CartLine = {
   product_name: string;
   base_unit: string;
   tier: Tier;
+  price_type: PriceType;
   quantity: number;
   base_qty: number;
+  unit_price: number;
   line_total: number;
+  discount_amount: number;
+  discount: DiscountDraft | null;
+  minimum_wholesale_quantity?: string | null;
   max_stock: number;
   tax_rate: number;
 };
 
+type LockInfo = {
+  code: string;
+  message: string;
+};
+
+function getApplicablePrice(tier: Tier, priceType: PriceType, quantity: number) {
+  const basePrice = priceType === "WHOLESALE"
+    ? Number(tier.wholesale_price ?? tier.price)
+    : Number(tier.price);
+  const matchingBreaks = (tier.quantity_price_tiers || [])
+    .filter((priceBreak) => priceBreak.price_type === priceType && Number(priceBreak.minimum_quantity) <= quantity)
+    .sort((left, right) => Number(left.minimum_quantity) - Number(right.minimum_quantity));
+  const selectedBreak = matchingBreaks[matchingBreaks.length - 1];
+
+  return {
+    unitPrice: selectedBreak ? Number(selectedBreak.unit_price) : basePrice,
+    minimumQuantity: selectedBreak ? Number(selectedBreak.minimum_quantity) : null,
+  };
+}
+
+function discountAmount(gross: number, discount: DiscountDraft | null) {
+  if (!discount || Number(discount.value) <= 0) return 0;
+  const requested = discount.type === "PERCENTAGE"
+    ? gross * Number(discount.value) / 100
+    : Number(discount.value);
+  return Math.min(gross, Math.max(0, requested));
+}
+
+const LOCKED_STATES = ["LOCKED", "CANCELLED", "TRIAL_EXPIRED"];
+
+function lockMessageFor(state: string): string {
+  if (state === "TRIAL_EXPIRED") {
+    return "Your free trial has expired. Sales are disabled until you renew.";
+  }
+  if (state === "CANCELLED") {
+    return "Subscription cancelled. Contact support to reactivate.";
+  }
+  return "Subscription locked. Renew to continue selling.";
+}
+
 export default function POSPage() {
-  const { data: productData, isLoading } = useCachedFetch<Product[]>("products", "/products");
+  const { user } = useAuthStore();
+  const barcodeMode = user?.barcode_mode === true;
+
+  const { data: productData, isLoading } = useCachedFetch<Product[]>(
+    `products-${user?.branch_id || "no-branch"}-${user?.organization_id || "no-org"}`,
+    "/products"
+  );
   const products = productData ?? [];
   const [search, setSearch] = useState("");
   const [cart, setCart] = useState<CartLine[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [scanSuccess, setScanSuccess] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
+
+  const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+
+  const [isHeldDrawerOpen, setIsHeldDrawerOpen] = useState(false);
+  const [heldCount, setHeldCount] = useState(0);
+  const [activeHoldId, setActiveHoldId] = useState<string | null>(null);
+
+  const [lockedInfo, setLockedInfo] = useState<LockInfo | null>(null);
+
+  // NEW: Daily Session State
+  const [activeSession, setActiveSession] = useState<any>(null);
+
+  useEffect(() => {
+    api.get("/pos/held")
+      .then((res) => setHeldCount(res.data.length))
+      .catch(() => { });
+  }, []);
+
+  useEffect(() => {
+    api.get("/subscriptions/status")
+      .then((r) => {
+        const state = r.data?.state;
+        if (state && LOCKED_STATES.includes(state)) {
+          setLockedInfo({ code: state, message: lockMessageFor(state) });
+        }
+      })
+      .catch(() => { });
+  }, []);
+
+  // NEW: Fetch Daily Session
+  useEffect(() => {
+    if (!user?.branch_id) return;
+    api.get(`/daily-sessions/current?branch_id=${user.branch_id}`)
+      .then(res => setActiveSession(res.data))
+      .catch(() => setActiveSession(null));
+  }, [user?.branch_id]);
+
+  useEffect(() => {
+    const handler = (e: any) => {
+      setLockedInfo({ code: e.detail.code, message: e.detail.message });
+    };
+    window.addEventListener("ajx:subscription-locked", handler);
+    return () => window.removeEventListener("ajx:subscription-locked", handler);
+  }, []);
 
   useEffect(() => {
     searchInputRef.current?.focus();
@@ -50,18 +168,46 @@ export default function POSPage() {
 
   useEffect(() => {
     if (error) {
-      const t = setTimeout(() => setError(null), 3000);
+      const t = setTimeout(() => setError(null), 4000);
       return () => clearTimeout(t);
     }
   }, [error]);
 
-  const filteredProducts = products.filter(
-    (p) =>
-      p.name.toLowerCase().includes(search.toLowerCase()) ||
-      p.sku.toLowerCase().includes(search.toLowerCase())
-  );
+  useEffect(() => {
+    if (scanSuccess) {
+      const t = setTimeout(() => setScanSuccess(null), 2000);
+      return () => clearTimeout(t);
+    }
+  }, [scanSuccess]);
 
-  const addToCart = (product: Product, tier: Tier, quantity: number) => {
+  const filteredProducts = products.filter((p) => {
+    const term = search.toLowerCase();
+    if (!term) return true;
+    if (p.name.toLowerCase().includes(term)) return true;
+    if (p.sku.toLowerCase().includes(term)) return true;
+    if ((p.barcodes || []).some((b) => b.barcode.toLowerCase().includes(term))) return true;
+    return false;
+  });
+
+  const repriceLine = (line: CartLine): CartLine => {
+    const base_qty = line.quantity * Number(line.tier.base_unit_quantity);
+    const { unitPrice } = getApplicablePrice(line.tier, line.price_type, line.quantity);
+    const gross = line.quantity * unitPrice;
+    const lineDiscount = discountAmount(gross, line.discount);
+    return {
+      ...line,
+      base_qty,
+      unit_price: unitPrice,
+      line_total: gross - lineDiscount,
+      discount_amount: lineDiscount,
+    };
+  };
+
+  const addToCart = (product: Product, tier: Tier, quantity: number, priceType: PriceType) => {
+    if (lockedInfo) {
+      setError(lockedInfo.message);
+      return;
+    }
     if (quantity <= 0) return;
 
     const base_qty = quantity * Number(tier.base_unit_quantity);
@@ -78,34 +224,139 @@ export default function POSPage() {
     }
 
     const existingIdx = cart.findIndex(
-      (l) => l.product_id === product.id && l.tier.id === tier.id
+      (l) => l.product_id === product.id && l.tier.id === tier.id && l.price_type === priceType && l.discount === null
     );
 
     if (existingIdx >= 0) {
       const newCart = [...cart];
-      newCart[existingIdx].quantity += quantity;
-      newCart[existingIdx].base_qty += base_qty;
-      newCart[existingIdx].line_total = newCart[existingIdx].quantity * Number(tier.price);
+      newCart[existingIdx] = repriceLine({
+        ...newCart[existingIdx],
+        quantity: newCart[existingIdx].quantity + quantity,
+      });
       setCart(newCart);
     } else {
-      setCart([
-        ...cart,
-        {
-          key: `${product.id}-${tier.id}-${Date.now()}`,
+      setCart((current) => [
+        ...current,
+        repriceLine({
+          key: `${product.id}-${tier.id}-${priceType}-${Date.now()}`,
           product_id: product.id,
           product_name: product.name,
           base_unit: product.base_unit,
           tier,
+          price_type: priceType,
           quantity,
           base_qty,
-          line_total: quantity * Number(tier.price),
+          unit_price: 0,
+          line_total: 0,
+          discount_amount: 0,
+          discount: null,
+          minimum_wholesale_quantity: product.minimum_wholesale_quantity,
           max_stock: Number(product.stock_quantity_base_units),
           tax_rate: Number(product.tax_rate) || 0,
-        },
+        }),
       ]);
     }
     setSearch("");
     searchInputRef.current?.focus();
+  };
+
+  const handleProductClick = (product: Product) => {
+    if (lockedInfo) {
+      setError(lockedInfo.message);
+      return;
+    }
+    if (Number(product.stock_quantity_base_units) <= 0) return;
+
+    if (product.price_tiers.length === 1) {
+      addToCart(product, product.price_tiers[0], 1, "RETAIL");
+    } else {
+      setSelectedProduct(product);
+    }
+  };
+
+  const handleBarcodeScan = async (scannedCode: string) => {
+    const code = scannedCode.trim();
+    if (!code) return;
+
+    console.log("[Barcode Scan] Looking up:", code);
+
+    try {
+      const res = await api.get(`/pos/scan/${encodeURIComponent(code)}`);
+      const data = res.data;
+      console.log("[Barcode Scan] Backend found:", data);
+      if (data.product_id) {
+        const product = products.find((p) => p.id === data.product_id);
+        if (product) {
+          const defaultTier = product.price_tiers.find((t) => t.is_default) || product.price_tiers[0];
+          if (defaultTier) {
+            addToCart(product, defaultTier, 1, "RETAIL");
+            setScanSuccess(`✓ ${data.name} added`);
+            setSearch("");
+            return;
+          }
+        }
+      }
+    } catch (err: any) {
+      console.log("[Barcode Scan] Backend error:", err.response?.status, err.response?.data);
+      if (err.response?.status !== 404) {
+        setError(extractErrorMessage(err, "Scan failed"));
+        return;
+      }
+    }
+
+    const localMatch = products.find((p) =>
+      (p.barcodes || []).some((b) => b.barcode === code)
+    );
+    if (localMatch) {
+      console.log("[Barcode Scan] Local barcode match:", localMatch.name);
+      handleProductClick(localMatch);
+      setSearch("");
+      return;
+    }
+
+    const skuMatch = products.find((p) => p.sku.toLowerCase() === code.toLowerCase());
+    if (skuMatch) {
+      console.log("[Barcode Scan] Local SKU match:", skuMatch.name);
+      handleProductClick(skuMatch);
+      setSearch("");
+      return;
+    }
+
+    const nameMatch = products.find((p) => p.name.toLowerCase() === code.toLowerCase());
+    if (nameMatch) {
+      console.log("[Barcode Scan] Local name match:", nameMatch.name);
+      handleProductClick(nameMatch);
+      setSearch("");
+      return;
+    }
+
+    console.warn("[Barcode Scan] No match found for:", code);
+    setError(`Barcode "${code}" not found`);
+  };
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const term = search.trim();
+      if (!term) return;
+
+      console.log("[Search] Enter pressed with:", term, "barcodeMode:", barcodeMode);
+
+      if (barcodeMode) {
+        handleBarcodeScan(term);
+      } else {
+        if (filteredProducts.length === 1) {
+          handleProductClick(filteredProducts[0]);
+        }
+      }
+    }
+  };
+
+  const handleSelectTier = (tier: Tier, selectedPriceType: PriceType) => {
+    if (selectedProduct) {
+      addToCart(selectedProduct, tier, 1, selectedPriceType);
+      setSelectedProduct(null);
+    }
   };
 
   const removeLine = (key: string) => {
@@ -120,20 +371,52 @@ export default function POSPage() {
     setCart(
       cart.map((l) =>
         l.key === key
-          ? {
-            ...l,
-            quantity: newQty,
-            base_qty: newQty * Number(l.tier.base_unit_quantity),
-            line_total: newQty * Number(l.tier.price),
-          }
+          ? repriceLine({ ...l, quantity: newQty })
           : l
       )
     );
   };
 
-  const subtotal = cart.reduce((s, l) => s + l.line_total, 0);
-  const tax = cart.reduce((s, l) => s + l.line_total * l.tax_rate, 0);
+  const updateDiscount = (key: string, discount: DiscountDraft | null) => {
+    setCart((current) => current.map((line) => line.key === key
+      ? repriceLine({ ...line, discount })
+      : line));
+  };
+
+  const handleHoldCart = async () => {
+    if (lockedInfo) {
+      setError(lockedInfo.message);
+      return;
+    }
+    if (cart.length === 0) return;
+    const note = window.prompt("Optional note for held order:");
+    if (note === null) return;
+
+    try {
+      await api.post("/pos/held", {
+        cart_session_id: activeHoldId || "pos-session-" + Date.now(),
+        price_type: cart[0]?.price_type || "RETAIL",
+        note: note || undefined,
+        items: cart.map(item => ({
+          product_id: item.product_id,
+          tier_id: item.tier.id,
+          quantity: item.quantity,
+        }))
+      });
+      setCart([]);
+      setHeldCount((c) => c + 1);
+    } catch (err: any) {
+      setError(extractErrorMessage(err, "Failed to hold order"));
+    }
+  };
+
+  const subtotal = cart.reduce((s, l) => s + Number(l.line_total), 0);
+  const tax = cart.reduce((s, l) => s + (Number(l.line_total) * Number(l.tax_rate)), 0);
   const total = subtotal + tax;
+
+  const wholesaleMinimumMissing = cart.some((line) =>
+    line.price_type === "WHOLESALE" && line.minimum_wholesale_quantity && line.base_qty < Number(line.minimum_wholesale_quantity)
+  );
 
   const uniqueRates = Array.from(new Set(cart.map((l) => l.tax_rate)));
   let taxLabel = "Tax";
@@ -143,19 +426,51 @@ export default function POSPage() {
     taxLabel = "Tax (Mixed)";
   }
 
+  const checkoutDisabled = cart.length === 0 || wholesaleMinimumMissing || !!lockedInfo;
+  const holdDisabled = cart.length === 0 || !!lockedInfo;
+
   return (
     <>
+      {lockedInfo && (
+        <div className="bg-red-50 border-b-2 border-red-200 px-4 py-3 flex items-center gap-3">
+          <Lock size={18} className="text-red-600 flex-shrink-0" />
+          <div className="flex-1">
+            <p className="text-sm font-semibold text-red-800">Read-only mode</p>
+            <p className="text-xs text-red-700">{lockedInfo.message}</p>
+          </div>
+        </div>
+      )}
+
+      {barcodeMode && (
+        <div className="bg-emerald-50 border-b border-emerald-200 px-4 py-2 flex items-center gap-2 text-emerald-800">
+          <Barcode size={16} />
+          <span className="text-xs font-bold uppercase tracking-widest">
+            Barcode Mode Active
+          </span>
+          <span className="text-xs text-emerald-600">
+            — Scan a barcode to add items. Or type to search by name/SKU.
+          </span>
+        </div>
+      )}
+
+      {scanSuccess && (
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[70] bg-emerald-600 text-white px-6 py-3 rounded-xl shadow-2xl text-sm font-bold flex items-center gap-2 animate-in fade-in">
+          {scanSuccess}
+        </div>
+      )}
+
       <div className="ajx-pos-shell">
-        {/* LEFT: Products */}
         <div className="ajx-pos-products">
           <div className="ajx-pos-search">
-            <Search size={20} />
+            {barcodeMode ? <Barcode size={20} /> : <Search size={20} />}
             <input
               ref={searchInputRef}
               type="text"
-              placeholder="Scan barcode or search products..."
+              placeholder={barcodeMode ? "Scan barcode or type product name..." : "Search products..."}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={handleSearchKeyDown}
+              disabled={!!lockedInfo}
             />
             {error && (
               <div className="ajx-pos-error">
@@ -177,14 +492,16 @@ export default function POSPage() {
                 const isOutOfStock = Number(product.stock_quantity_base_units) <= 0;
                 const isLowStock = Number(product.stock_quantity_base_units) < 10 && !isOutOfStock;
                 const defaultTier = product.price_tiers.find((t) => t.is_default) || product.price_tiers[0];
+                const displayPrice = defaultTier ? getApplicablePrice(defaultTier, "RETAIL", 1).unitPrice : 0;
+                const bulkTier = product.price_tiers.find(t => Number(t.base_unit_quantity) > 1);
+                const bulkStock = bulkTier ? Math.floor(Number(product.stock_quantity_base_units) / Number(bulkTier.base_unit_quantity)) : 0;
 
                 return (
                   <div
                     key={product.id}
-                    className={`ajx-pos-card ${isOutOfStock ? "out-of-stock" : ""}`}
-                    onClick={() => {
-                      if (!isOutOfStock && defaultTier) addToCart(product, defaultTier, 1);
-                    }}
+                    className={`ajx-pos-card ${isOutOfStock ? "out-of-stock" : ""} ${lockedInfo ? "locked" : ""}`}
+                    onClick={() => handleProductClick(product)}
+                    style={lockedInfo ? { opacity: 0.55, cursor: "not-allowed" } : undefined}
                   >
                     <div className="ajx-pos-card-header">
                       <div>
@@ -193,18 +510,23 @@ export default function POSPage() {
                       </div>
                       <div className="ajx-pos-card-price">
                         <div className="ajx-pos-card-price-value">
-                          KES {Number(defaultTier?.price || 0).toLocaleString()}
+                          KES {displayPrice.toLocaleString()}
                         </div>
                         <div className="ajx-pos-card-price-tier">
                           /{defaultTier?.tier_name || "unit"}
                         </div>
                       </div>
                     </div>
-                    <div className="ajx-pos-card-footer">
+                    <div className="ajx-pos-card-footer flex flex-col gap-1">
                       <span className={`ajx-pos-card-stock ${isLowStock || isOutOfStock ? "low" : ""}`}>
                         Stock: {Number(product.stock_quantity_base_units).toFixed(2)} {product.base_unit}
                       </span>
-                      <span className="ajx-pos-card-tiers">
+                      {bulkTier && Number(bulkTier.base_unit_quantity) > 1 && (
+                        <span className="text-[10px] text-slate-500 font-medium bg-slate-100 inline-block px-1.5 py-0.5 rounded w-fit">
+                          ({bulkStock} {bulkTier.tier_name}s remaining)
+                        </span>
+                      )}
+                      <span className="ajx-pos-card-tiers mt-1">
                         {product.price_tiers.length} tier{product.price_tiers.length !== 1 ? "s" : ""}
                       </span>
                     </div>
@@ -213,13 +535,12 @@ export default function POSPage() {
               })}
             {!isLoading && filteredProducts.length === 0 && (
               <div style={{ gridColumn: "1 / -1", textAlign: "center", padding: "2rem", color: "#94a3b8" }}>
-                No products match "{search}"
+                {search ? `No products match "${search}"` : "No products available in this branch"}
               </div>
             )}
           </div>
         </div>
 
-        {/* RIGHT: Cart */}
         <div className="ajx-pos-cart">
           <div className="ajx-pos-cart-header">
             <div className="ajx-pos-cart-title">
@@ -227,7 +548,10 @@ export default function POSPage() {
               Cart ({cart.length})
             </div>
             {cart.length > 0 && (
-              <button className="ajx-pos-cart-clear" onClick={() => setCart([])}>
+              <button
+                className="ajx-pos-cart-clear"
+                onClick={() => { setCart([]); setActiveHoldId(null); }}
+              >
                 Clear all
               </button>
             )}
@@ -236,10 +560,12 @@ export default function POSPage() {
           <div className="ajx-pos-cart-lines">
             {cart.length === 0 ? (
               <div className="ajx-pos-cart-empty">
-                <ShoppingCart size={48} />
-                <p style={{ fontSize: "0.875rem" }}>Cart is empty</p>
+                {lockedInfo ? <Lock size={48} /> : <ShoppingCart size={48} />}
+                <p style={{ fontSize: "0.875rem" }}>
+                  {lockedInfo ? "Sales are disabled" : "Cart is empty"}
+                </p>
                 <p style={{ fontSize: "0.75rem", marginTop: "0.25rem" }}>
-                  Click a product to add it
+                  {lockedInfo ? lockedInfo.message : barcodeMode ? "Scan a product to begin" : "Click a product to add it"}
                 </p>
               </div>
             ) : (
@@ -248,7 +574,13 @@ export default function POSPage() {
                   <div className="ajx-pos-line-header">
                     <div>
                       <div className="ajx-pos-line-name">{line.product_name}</div>
-                      <div className="ajx-pos-line-tier">{line.tier.tier_name}</div>
+                      <div className="ajx-pos-line-tier flex items-center gap-1">
+                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${line.price_type === "WHOLESALE" ? "bg-blue-100 text-blue-700" : "bg-slate-100 text-slate-600"
+                          }`}>
+                          {line.price_type}
+                        </span>
+                        · KES {Number(line.unit_price).toLocaleString(undefined, { minimumFractionDigits: 2 })} / {line.tier.tier_name}
+                      </div>
                     </div>
                     <button
                       className="ajx-pos-line-remove"
@@ -279,12 +611,50 @@ export default function POSPage() {
                       </button>
                     </div>
                     <div className="ajx-pos-line-total">
-                      KES {line.line_total.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                      KES {Number(line.line_total).toLocaleString(undefined, { minimumFractionDigits: 2 })}
                     </div>
                   </div>
                   <div className="ajx-pos-line-base">
-                    ({line.base_qty.toFixed(2)} {line.base_unit} total)
+                    ({Number(line.base_qty).toFixed(2)} {line.base_unit} total)
                   </div>
+
+                  {line.price_type === "WHOLESALE" && line.minimum_wholesale_quantity && line.base_qty < Number(line.minimum_wholesale_quantity) && (
+                    <p className="text-xs text-red-600">Wholesale minimum: {line.minimum_wholesale_quantity} {line.base_unit}</p>
+                  )}
+
+                  {line.tier.quantity_price_tiers?.some((priceBreak) => priceBreak.price_type === line.price_type && Number(priceBreak.minimum_quantity) <= line.quantity) && (
+                    <p className="text-xs text-green-700">Quantity price applied at {getApplicablePrice(line.tier, line.price_type, line.quantity).minimumQuantity} {line.tier.tier_name}</p>
+                  )}
+                  <div className="mt-2 flex gap-2">
+                    <select
+                      aria-label={`Discount type for ${line.product_name}`}
+                      value={line.discount?.type || ""}
+                      onChange={(event) => updateDiscount(line.key, event.target.value
+                        ? { type: event.target.value as DiscountType, value: "" }
+                        : null)}
+                      className="rounded border border-slate-300 px-2 py-1 text-xs"
+                    >
+                      <option value="">No discount</option>
+                      <option value="FIXED">Fixed discount</option>
+                      <option value="PERCENTAGE">Percentage discount</option>
+                    </select>
+                    {line.discount && (
+                      <input
+                        aria-label={`Discount value for ${line.product_name}`}
+                        type="number"
+                        min="0"
+                        max={line.discount.type === "PERCENTAGE" ? "100" : undefined}
+                        step="0.01"
+                        value={line.discount.value}
+                        onChange={(event) => updateDiscount(line.key, { ...line.discount!, value: event.target.value })}
+                        placeholder={line.discount.type === "PERCENTAGE" ? "%" : "KES"}
+                        className="w-24 rounded border border-slate-300 px-2 py-1 text-xs"
+                      />
+                    )}
+                  </div>
+                  {line.discount_amount > 0 && (
+                    <div className="text-xs text-slate-500">Line discount: KES {Number(line.discount_amount).toFixed(2)}</div>
+                  )}
                 </div>
               ))
             )}
@@ -303,29 +673,106 @@ export default function POSPage() {
               <span>Total</span>
               <span>KES {total.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
             </div>
+
+            <div style={{ display: "flex", gap: "8px", marginTop: "12px" }}>
+              <button
+                className="ajx-pos-checkout-btn"
+                style={{ flex: 1, backgroundColor: "#eab308", color: "#000", opacity: holdDisabled ? 0.5 : 1 }}
+                disabled={holdDisabled}
+                onClick={handleHoldCart}
+                title={lockedInfo ? lockedInfo.message : undefined}
+              >
+                Hold Cart
+              </button>
+              <button
+                className="ajx-pos-checkout-btn"
+                style={{ flex: 2, opacity: checkoutDisabled ? 0.5 : 1 }}
+                disabled={checkoutDisabled}
+                onClick={() => {
+                  if (lockedInfo) {
+                    setError(lockedInfo.message);
+                    return;
+                  }
+                  // Check for Daily Session
+                  if (!activeSession) {
+                    setError("No active Daily Session. Please go to Daily Reports and open a session before selling.");
+                    return;
+                  }
+                  setIsCheckoutOpen(true);
+                }}
+                title={lockedInfo ? lockedInfo.message : undefined}
+              >
+                {lockedInfo
+                  ? "Sales Locked"
+                  : `Checkout (${cart.length} item${cart.length !== 1 ? "s" : ""})`}
+              </button>
+            </div>
+
             <button
-              className="ajx-pos-checkout-btn"
-              disabled={cart.length === 0}
-              onClick={() => setIsCheckoutOpen(true)}
+              className="mt-2 w-full rounded bg-slate-100 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-200"
+              onClick={() => setIsHeldDrawerOpen(true)}
             >
-              Checkout ({cart.length} item{cart.length !== 1 ? "s" : ""})
+              View Held Orders ({heldCount})
             </button>
           </div>
         </div>
       </div>
+
+      <TierSelectionModal
+        isOpen={!!selectedProduct}
+        onClose={() => setSelectedProduct(null)}
+        product={selectedProduct}
+        onSelectTier={handleSelectTier}
+      />
 
       <CheckoutModal
         isOpen={isCheckoutOpen}
         onClose={() => setIsCheckoutOpen(false)}
         onSuccess={() => {
           setCart([]);
-          invalidateCache("products");
+          setActiveHoldId(null);
+          invalidateCache(`products-${user?.branch_id || "no-branch"}-${user?.organization_id || "no-org"}`);
           invalidateCache("dashboard-sales");
         }}
         cart={cart}
+        priceType={cart[0]?.price_type || "RETAIL"}
         subtotal={subtotal}
         tax={tax}
         total={total}
+        branchId={user?.branch_id || ""}
+      />
+
+      <HeldOrdersDrawer
+        isOpen={isHeldDrawerOpen}
+        onClose={() => setIsHeldDrawerOpen(false)}
+        onResume={(heldOrder: HeldOrderDetail) => {
+          const restoredCart: CartLine[] = heldOrder.lines.map((line) => {
+            const product = products.find((p) => p.id === line.product_id);
+            const tier = product?.price_tiers.find((t) => t.id === line.tier_id);
+
+            return {
+              key: `${line.product_id}-${line.tier_id}-${Date.now()}`,
+              product_id: line.product_id,
+              product_name: line.product_name,
+              base_unit: product?.base_unit || "PCS",
+              tier: tier || ({} as Tier),
+              price_type: (heldOrder.price_type as PriceType) || "RETAIL",
+              quantity: line.quantity,
+              base_qty: line.quantity * Number(tier?.base_unit_quantity || 1),
+              unit_price: Number(line.unit_price),
+              line_total: Number(line.line_total),
+              discount_amount: 0,
+              discount: null,
+              max_stock: Number(product?.stock_quantity_base_units || 0),
+              tax_rate: Number(product?.tax_rate || 0),
+            };
+          });
+
+          setCart(restoredCart);
+          setActiveHoldId(heldOrder.order_id);
+          setIsHeldDrawerOpen(false);
+          setHeldCount((c) => Math.max(0, c - 1));
+        }}
       />
     </>
   );

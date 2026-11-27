@@ -11,12 +11,22 @@ from app.models.enums import UnitOfMeasure
 
 if TYPE_CHECKING:
     from app.models.product_price_tier import ProductPriceTier
+    from app.models.branch import Branch
+    from app.models.product_barcode import ProductBarcode  # <--- NEW
 
 
 class Product(Base, TenantMixin):
     __tablename__ = "products"
     __table_args__ = (
-        UniqueConstraint("organization_id", "sku", name="uq_products_org_sku"),
+        UniqueConstraint("organization_id", "branch_id", "sku", name="uq_products_org_branch_sku"),
+    )
+
+    # --- Branch Isolation ---
+    branch_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), 
+        ForeignKey("branches.id", ondelete="SET NULL"), 
+        nullable=True, 
+        index=True
     )
 
     # --- Basics ---
@@ -29,11 +39,10 @@ class Product(Base, TenantMixin):
     model: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
-    # --- Base unit (how stock is stored: pieces, kg, litres, metres) ---
+    # --- Base unit ---
     base_unit: Mapped[UnitOfMeasure] = mapped_column(
         SAEnum(UnitOfMeasure, name="unit_of_measure_enum"), nullable=False, default=UnitOfMeasure.PCS
     )
-    # Precision: how many decimals this product's quantity can have (0=pcs, 3=grams, etc.)
     quantity_precision: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     # --- Buying side ---
@@ -49,19 +58,28 @@ class Product(Base, TenantMixin):
     reorder_level: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False, default=Decimal("0"))
     minimum_wholesale_quantity: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 6), nullable=True)
 
-    # --- Stock cache (derived from inventory_movements; source of truth is the ledger) ---
+    # --- Stock cache ---
     stock_quantity_base_units: Mapped[Decimal] = mapped_column(
         Numeric(18, 6), nullable=False, default=Decimal("0")
     )
-    # Optimistic-lock version
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     # --- Relationships ---
+    branch: Mapped[Optional["Branch"]] = relationship("Branch")
+
     price_tiers: Mapped[List["ProductPriceTier"]] = relationship(
         "ProductPriceTier",
         back_populates="product",
         cascade="all, delete-orphan",
-        lazy="selectin",  # Auto-load tiers with every Product query
+        lazy="selectin",
+    )
+
+    # --- NEW: Barcodes relationship ---
+    barcodes: Mapped[List["ProductBarcode"]] = relationship(
+        "ProductBarcode",
+        back_populates="product",
+        cascade="all, delete-orphan",
+        lazy="selectin",
     )
 
     def cost_per_base_unit(self) -> Decimal:

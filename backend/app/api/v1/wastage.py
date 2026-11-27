@@ -7,12 +7,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api import deps
+from app.models.audit_log import AuditAction
 from app.models.branch import Branch
 from app.models.enums import MovementType, Role
 from app.models.product import Product
 from app.models.user import User
 from app.models.wastage import WastageLog
 from app.schemas.wastage import WastageCreate, WastageResponse
+from app.services.audit import log_audit
 from app.services.costing import CostingService
 from app.services.stock import StockService
 
@@ -73,6 +75,16 @@ def create_wastage(
         approved_by_user_id=current_user.id,
     )
     db.add(wastage)
+
+    log_audit(
+        db,
+        action=AuditAction.WASTAGE,
+        organization_id=current_user.organization_id,
+        actor_user_id=current_user.id,
+        entity_type="WastageLog",
+        entity_id=str(wastage.id),
+        description=f"Wastage recorded — {wastage.base_unit_quantity} units, KES {wastage.financial_loss} loss ({wastage.reason_category.value})",
+    )
 
     db.commit()
     db.refresh(wastage)

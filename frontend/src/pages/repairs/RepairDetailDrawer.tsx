@@ -1,6 +1,6 @@
-import { useState, useEffect } from "react";
 import { api } from "@/lib/api";
-import { X, Wrench, Package, CheckCircle2, Loader2 } from "lucide-react";
+import { CheckCircle2, Loader2, Package, X } from "lucide-react";
+import { useEffect, useState } from "react";
 
 type Repair = any; // Using any for brevity, but this matches our backend RepairResponse
 
@@ -28,7 +28,7 @@ export default function RepairDetailDrawer({ repair, onClose, onUpdate }: Repair
   const [diagnosis, setDiagnosis] = useState("");
   const [laborCost, setLaborCost] = useState("0");
   const [status, setStatus] = useState("");
-  
+
   // Part state
   const [products, setProducts] = useState<any[]>([]);
   const [selectedProductId, setSelectedProductId] = useState("");
@@ -43,7 +43,7 @@ export default function RepairDetailDrawer({ repair, onClose, onUpdate }: Repair
       setLaborCost(repair.labor_cost || "0");
       setStatus(repair.status);
       setAmountPaid(repair.total_cost || "0");
-      
+
       // Load products for the "Add Part" dropdown
       api.get("/products").then((res) => {
         setProducts(res.data);
@@ -74,7 +74,7 @@ export default function RepairDetailDrawer({ repair, onClose, onUpdate }: Repair
   const handleAddPart = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedProductId) return;
-    
+
     setIsAddingPart(true);
     setError(null);
     try {
@@ -110,7 +110,7 @@ export default function RepairDetailDrawer({ repair, onClose, onUpdate }: Repair
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/50">
       <div className="w-full max-w-lg bg-white h-full flex flex-col shadow-2xl animate-in slide-in-from-right duration-200">
-        
+
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
           <div>
@@ -124,7 +124,7 @@ export default function RepairDetailDrawer({ repair, onClose, onUpdate }: Repair
 
         {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
-          
+
           {error && (
             <div className="bg-red-50 text-red-600 p-3 rounded-md text-sm border border-red-100">
               {error}
@@ -181,7 +181,7 @@ export default function RepairDetailDrawer({ repair, onClose, onUpdate }: Repair
               />
             </div>
           </div>
-          
+
           <button
             onClick={() => handleUpdateStatus(status)}
             disabled={isUpdating}
@@ -193,12 +193,12 @@ export default function RepairDetailDrawer({ repair, onClose, onUpdate }: Repair
           {/* Parts Used */}
           <div className="border-t border-slate-200 pt-4">
             <h3 className="font-semibold text-slate-900 text-sm uppercase tracking-wider mb-3">Parts Used</h3>
-            
+
             {repair.parts?.length > 0 ? (
               <ul className="space-y-2 mb-4">
                 {repair.parts.map((part: any) => (
                   <li key={part.id} className="flex justify-between text-sm bg-slate-50 p-2 rounded">
-                    <span>{part.quantity} x Part {part.product_id.slice(0,6)}</span>
+                    <span>{part.quantity} x Part {part.product_id.slice(0, 6)}</span>
                     <span className="font-medium">KES {Number(part.line_total).toLocaleString()}</span>
                   </li>
                 ))}

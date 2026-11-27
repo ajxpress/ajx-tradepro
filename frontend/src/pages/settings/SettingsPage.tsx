@@ -1,6 +1,6 @@
-import { api } from "@/lib/api";
+import { api, extractErrorMessage } from "@/lib/api";
 import { useAuthStore } from "@/lib/auth";
-import { AlertCircle, Loader2, Save } from "lucide-react";
+import { AlertCircle, CheckCircle, Loader2, Lock, Save } from "lucide-react";
 import { useEffect, useState } from "react";
 
 type Settings = {
@@ -15,6 +15,7 @@ type Settings = {
     show_tax_pin: boolean;
     mpesa_paybill: string;
     mpesa_till: string;
+    discount_policy: { role_max_percent: Record<string, string> };
 };
 
 export default function SettingsPage() {
@@ -32,6 +33,7 @@ export default function SettingsPage() {
         show_tax_pin: true,
         mpesa_paybill: "",
         mpesa_till: "",
+        discount_policy: { role_max_percent: { CASHIER: "5", MANAGER: "30", OWNER: "100" } },
     });
     const [isLoading, setIsLoading] = useState(true);
     const [isSaving, setIsSaving] = useState(false);
@@ -55,6 +57,13 @@ export default function SettingsPage() {
                 show_tax_pin: res.data.settings.show_tax_pin ?? true,
                 mpesa_paybill: res.data.settings.mpesa_paybill || "",
                 mpesa_till: res.data.settings.mpesa_till || "",
+                discount_policy: {
+                    role_max_percent: {
+                        CASHIER: String(res.data.settings.discount_policy?.role_max_percent?.CASHIER ?? "5"),
+                        MANAGER: String(res.data.settings.discount_policy?.role_max_percent?.MANAGER ?? "30"),
+                        OWNER: String(res.data.settings.discount_policy?.role_max_percent?.OWNER ?? "100"),
+                    },
+                },
             });
             setIsLoading(false);
         }).catch(() => setIsLoading(false));
@@ -196,6 +205,37 @@ export default function SettingsPage() {
                     </div>
                 </div>
 
+                {/* Discount authorization */}
+                <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4">
+                    <h2 className="font-semibold text-slate-900 border-b border-slate-100 pb-2">Discount Limits</h2>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                        {(["CASHIER", "MANAGER", "OWNER"] as const).map((role) => (
+                            <div key={role}>
+                                <label className="block text-sm font-medium text-slate-700 mb-1">{role} maximum (%)</label>
+                                <input
+                                    type="number"
+                                    min="0"
+                                    max="100"
+                                    step="0.01"
+                                    value={settings.discount_policy.role_max_percent[role]}
+                                    onChange={(e) => setSettings({
+                                        ...settings,
+                                        discount_policy: {
+                                            role_max_percent: {
+                                                ...settings.discount_policy.role_max_percent,
+                                                [role]: e.target.value,
+                                            },
+                                        },
+                                    })}
+                                    disabled={!isOwner}
+                                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-50"
+                                />
+                            </div>
+                        ))}
+                    </div>
+                    <p className="text-xs text-slate-500">Discounts above the cashier or manager limit require approval from another authorized manager.</p>
+                </div>
+
                 {/* Receipt Branding */}
                 <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4">
                     <h2 className="font-semibold text-slate-900 border-b border-slate-100 pb-2">
@@ -284,6 +324,138 @@ export default function SettingsPage() {
                         </button>
                     </div>
                 )}
+            </form>
+
+            {/* ============================================================
+                Change Password Section — outside the settings form
+                because it uses a different API endpoint (/users/me/change-password)
+                and triggers a full logout on success.
+                ============================================================ */}
+            <ChangePasswordSection />
+        </div>
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Change Password — self-service section
+// ---------------------------------------------------------------------------
+function ChangePasswordSection() {
+    const { logout } = useAuthStore();
+    const [currentPw, setCurrentPw] = useState("");
+    const [newPw, setNewPw] = useState("");
+    const [confirmPw, setConfirmPw] = useState("");
+    const [submitting, setSubmitting] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const [success, setSuccess] = useState(false);
+
+    const handleSubmit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        setError(null);
+
+        if (newPw.length < 8) {
+            setError("New password must be at least 8 characters");
+            return;
+        }
+        if (newPw !== confirmPw) {
+            setError("Passwords do not match");
+            return;
+        }
+        if (currentPw === newPw) {
+            setError("New password must differ from the current password");
+            return;
+        }
+
+        setSubmitting(true);
+        try {
+            await api.post("/users/me/change-password", {
+                current_password: currentPw,
+                new_password: newPw,
+            });
+            setSuccess(true);
+            // Give user 1.5s to read the confirmation, then force a clean logout.
+            // The server has already invalidated all existing tokens by bumping token_version.
+            setTimeout(() => logout(), 1500);
+        } catch (err: any) {
+            setError(extractErrorMessage(err, "Failed to change password"));
+        } finally {
+            setSubmitting(false);
+        }
+    };
+
+    if (success) {
+        return (
+            <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-6 text-center">
+                <CheckCircle size={32} className="text-emerald-600 mx-auto mb-3" />
+                <h3 className="text-lg font-bold text-slate-900 mb-2">Password updated</h3>
+                <p className="text-sm text-slate-600">
+                    You will be logged out shortly. Please sign in with your new password.
+                </p>
+            </div>
+        );
+    }
+
+    return (
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
+            <div className="flex items-center gap-2 mb-4 pb-2 border-b border-slate-100">
+                <Lock size={20} className="text-blue-600" />
+                <h2 className="font-semibold text-slate-900">Change Password</h2>
+            </div>
+            <p className="text-sm text-slate-500 mb-6">
+                After changing your password, you will be logged out of all active sessions —
+                including this one. Sign in again with your new password.
+            </p>
+
+            <form onSubmit={handleSubmit} className="space-y-4 max-w-md">
+                {error && (
+                    <div className="bg-red-50 border border-red-200 rounded-lg p-3 text-sm text-red-700 flex items-center gap-2">
+                        <AlertCircle size={16} /> {error}
+                    </div>
+                )}
+
+                <div>
+                    <label className="block text-sm font-medium text-slate-700 mb-1">Current Password</label>
+                    <input
+                        type="password"
+                        required
+                        value={currentPw}
+                        onChange={(e) => setCurrentPw(e.target.value)}
+                        className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                </div>
+
+                <div>
+                    <label className="block text-sm font-medium text-slate-700 mb-1">New Password</label>
+                    <input
+                        type="password"
+                        required
+                        minLength={8}
+                        value={newPw}
+                        onChange={(e) => setNewPw(e.target.value)}
+                        className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                    <p className="text-xs text-slate-500 mt-1">At least 8 characters</p>
+                </div>
+
+                <div>
+                    <label className="block text-sm font-medium text-slate-700 mb-1">Confirm New Password</label>
+                    <input
+                        type="password"
+                        required
+                        minLength={8}
+                        value={confirmPw}
+                        onChange={(e) => setConfirmPw(e.target.value)}
+                        className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                </div>
+
+                <button
+                    type="submit"
+                    disabled={submitting}
+                    className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-semibold disabled:opacity-50"
+                >
+                    {submitting && <Loader2 size={16} className="animate-spin" />}
+                    {submitting ? "Updating..." : "Update Password"}
+                </button>
             </form>
         </div>
     );

@@ -34,8 +34,9 @@ def create_access_token(subject: str, extra: dict[str, Any] | None = None) -> st
     return _create_token(subject, timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES), "access", extra)
 
 
-def create_refresh_token(subject: str) -> str:
-    return _create_token(subject, timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS), "refresh")
+def create_refresh_token(subject: str, extra: dict[str, Any] | None = None) -> str:
+    # Accepts extra to carry claims like `tv` (token_version) for defense-in-depth
+    return _create_token(subject, timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS), "refresh", extra)
 
 
 def decode_token(token: str) -> dict[str, Any]:

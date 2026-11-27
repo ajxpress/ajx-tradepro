@@ -3,6 +3,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api import deps
+from app.models.audit_log import AuditAction
 from app.models.enums import Role
 from app.models.organization import Organization
 from app.models.user import User
@@ -11,6 +12,7 @@ from app.schemas.settings import (
     OrganizationSettings,
     OrganizationSettingsUpdate,
 )
+from app.services.audit import log_audit
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
@@ -56,6 +58,17 @@ def update_settings(
     current_settings.update(update_data)
     
     org.settings = current_settings
+
+    log_audit(
+        db,
+        action=AuditAction.UPDATE,
+        organization_id=current_user.organization_id,
+        actor_user_id=current_user.id,
+        entity_type="OrganizationSettings",
+        entity_id=str(current_user.organization_id),
+        description=f"Organization settings updated by {current_user.full_name}",
+    )
+
     db.commit()
     db.refresh(org)
     

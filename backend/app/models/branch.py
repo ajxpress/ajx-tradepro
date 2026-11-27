@@ -1,6 +1,7 @@
 from typing import Optional
 
-from sqlalchemy import Boolean, String
+from sqlalchemy import Boolean, String, Text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TenantMixin
@@ -15,5 +16,13 @@ class Branch(Base, TenantMixin):
     address: Mapped[Optional[str]] = mapped_column(String(400), nullable=True)
     phone: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    
+    # JSONB settings for branch-specific configurations (e.g., receipt layout)
+    settings: Mapped[dict] = mapped_column(
+        JSONB, 
+        nullable=False, 
+        default=dict, 
+        server_default='{}'
+    )
 
     organization = relationship("Organization", back_populates="branches")

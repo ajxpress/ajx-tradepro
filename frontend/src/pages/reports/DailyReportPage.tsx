@@ -1,8 +1,10 @@
 import { api } from "@/lib/api";
 import { useAuthStore } from "@/lib/auth";
 import { format } from "date-fns";
-import { AlertTriangle, Loader2, Wallet } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Loader2, Lock, RefreshCw, TrendingUp, Wallet } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useBranchMpesaChannels } from "../../lib/branchPaymentChannels";
+import "./DailyReportPage.css";
 
 type DailySession = {
     id: string;
@@ -17,58 +19,140 @@ type DailySession = {
     notes: string | null;
 };
 
+type ChannelSummary = {
+    method: string;
+    detail: string | null;
+    detail_key: string;
+    opening_balance: string;
+    total_received: string;
+    total_refunds: string;
+    total_expenses: string;
+    expected_balance: string;
+    actual_balance: string | null;
+    variance: string | null;
+};
+
+type LiveSessionSummary = {
+    session_id: string;
+    session_date: string;
+    status: string;
+    channel_summaries: ChannelSummary[];
+};
+
+type DailySummary = {
+    date: string;
+    total_revenue: string;
+    gross_profit: string;
+    cash_collected: string;
+    mpesa_collected: string;
+    card_collected: string;
+    bank_collected: string;
+    credit_issued: string;
+    total_discounts: string;
+    total_returns: string;
+    total_expenses: string;
+    expected_cash_in_drawer: string;
+};
+
 export default function DailyReportPage() {
     const { user } = useAuthStore();
     const [sessions, setSessions] = useState<DailySession[]>([]);
     const [activeSession, setActiveSession] = useState<DailySession | null>(null);
+    const [liveSummary, setLiveSummary] = useState<LiveSessionSummary | null>(null);
+    const [summary, setSummary] = useState<DailySummary | null>(null);
     const [isLoading, setIsLoading] = useState(true);
+    const [isRefreshing, setIsRefreshing] = useState(false);
+
+    // Branch Channels Config
+    const { channels: allBranchChannels } = useBranchMpesaChannels(user?.branch_id);
+    const activeChannels = allBranchChannels.filter(c => c.enabled);
+    // Cash is usually not an M-Pesa channel in our hook, so we add it manually for UI
+    // (Assuming all branches have Cash enabled by default)
+    const displayChannels = [
+        { method: "CASH", detail: null, display_name: "Cash", id: "cash" },
+        ...activeChannels.map(c => ({ method: c.method, detail: c.detail, display_name: c.display_name, id: c.id }))
+    ];
 
     // Form states
-    const [openingCash, setOpeningCash] = useState("");
-    const [actualCash, setActualCash] = useState("");
+    const [openingBalances, setOpeningBalances] = useState<Record<string, string>>({});
+    const [actualBalances, setActualBalances] = useState<Record<string, string>>({});
     const [notes, setNotes] = useState("");
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
-    const fetchSessions = async () => {
-        try {
-            setIsLoading(true);
-            const res = await api.get("/daily-sessions");
-            setSessions(res.data);
+    const today = format(new Date(), "yyyy-MM-dd");
 
-            // Find if there's an open session today for this user's branch
-            const today = format(new Date(), "yyyy-MM-dd");
-            const openSession = res.data.find(
+    const fetchData = async (showLoader = true) => {
+        if (showLoader) setIsLoading(true);
+        else setIsRefreshing(true);
+
+        try {
+            // 1. Fetch Sessions
+            const sessionsRes = await api.get("/daily-sessions");
+            setSessions(sessionsRes.data);
+            const openSession = sessionsRes.data.find(
                 (s: DailySession) => s.status === "OPEN" && s.session_date === today
             );
             setActiveSession(openSession || null);
+
+            // 2. Fetch Live Summary if open
+            if (openSession) {
+                const liveRes = await api.get(`/daily-sessions/${openSession.id}/live-summary`);
+                setLiveSummary(liveRes.data);
+            } else {
+                setLiveSummary(null);
+            }
+
+            // 3. Fetch Daily Financial Summary
+            try {
+                const summaryRes = await api.get(`/reports/daily-summary?target_date=${today}`);
+                setSummary(summaryRes.data);
+            } catch (err) {
+                console.warn("Could not load daily summary.", err);
+            }
+
         } catch (err) {
-            console.error("Failed to fetch sessions", err);
+            console.error("Failed to fetch data", err);
         } finally {
             setIsLoading(false);
+            setIsRefreshing(false);
         }
     };
 
     useEffect(() => {
-        fetchSessions();
+        fetchData();
     }, []);
 
-    const handleOpen = async (e: React.FormEvent) => {
+    const handleOpen = async (e: React.FormEvent, isZero = false) => {
         e.preventDefault();
         if (!user?.branch_id) {
-            setError("You must be assigned to a branch to open a session.");
+            setError("You must be assigned to a branch.");
             return;
         }
 
         setError(null);
         setIsSubmitting(true);
         try {
-            await api.post("/daily-sessions/open", {
-                branch_id: user.branch_id,
-                opening_cash: openingCash,
-            });
-            setOpeningCash("");
-            await fetchSessions();
+            if (isZero) {
+                await api.post("/daily-sessions/open", {
+                    branch_id: user.branch_id,
+                    open_with_zero_balances: true,
+                });
+            } else {
+                // Convert the openingBalances map into the array the backend expects
+                const channelsArray = displayChannels.map(ch => ({
+                    method: ch.method,
+                    detail: ch.detail,
+                    opening_balance: Number(openingBalances[ch.id] || 0)
+                }));
+
+                await api.post("/daily-sessions/open", {
+                    branch_id: user.branch_id,
+                    channels: channelsArray,
+                });
+            }
+            setOpeningBalances({});
+            await fetchData();
         } catch (err: any) {
             setError(err.response?.data?.detail || "Failed to open session");
         } finally {
@@ -78,18 +162,25 @@ export default function DailyReportPage() {
 
     const handleClose = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!activeSession) return;
+        if (!activeSession || !liveSummary) return;
 
         setError(null);
         setIsSubmitting(true);
         try {
+            // Map the liveSummary channel_summaries to the closing payload
+            const closingChannels = liveSummary.channel_summaries.map(cs => ({
+                method: cs.method,
+                detail: cs.detail,
+                actual_balance: Number(actualBalances[`${cs.method}-${cs.detail_key}`] || 0)
+            }));
+
             await api.post(`/daily-sessions/${activeSession.id}/close`, {
-                actual_cash: actualCash,
+                closing_channels: closingChannels,
                 notes: notes,
             });
-            setActualCash("");
+            setActualBalances({});
             setNotes("");
-            await fetchSessions();
+            await fetchData();
         } catch (err: any) {
             setError(err.response?.data?.detail || "Failed to close session");
         } finally {
@@ -97,136 +188,258 @@ export default function DailyReportPage() {
         }
     };
 
-    if (isLoading) return <div className="text-center py-20 text-slate-500">Loading sessions...</div>;
+    const handleBalanceChange = (id: string, value: string) => {
+        setOpeningBalances(prev => ({ ...prev, [id]: value }));
+    };
+
+    if (isLoading) {
+        return (
+            <div style={{ display: "flex", justifyContent: "center", padding: "3rem" }}>
+                <Loader2 className="animate-spin" color="#2563eb" />
+            </div>
+        );
+    }
 
     return (
-        <div className="space-y-6">
-            <div>
-                <h1 className="text-2xl font-bold text-slate-900">Daily Z-Report</h1>
-                <p className="text-sm text-slate-500">Reconcile your cash drawer at the start and end of the day.</p>
+        <div className="daily-page-container">
+            <div className="page-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end" }}>
+                <div>
+                    <h1>Daily Financial Intelligence</h1>
+                    <p>Reconcile your payment channels and view the day's financial breakdown.</p>
+                </div>
+                <button
+                    onClick={() => fetchData(false)}
+                    disabled={isRefreshing}
+                    className="flex items-center gap-2 px-3 py-2 text-sm bg-white border border-slate-300 rounded shadow-sm hover:bg-slate-50 text-slate-700"
+                >
+                    <RefreshCw size={16} className={isRefreshing ? "animate-spin" : ""} />
+                    {isRefreshing ? "Refreshing..." : "Refresh Dashboard"}
+                </button>
             </div>
 
             {error && (
-                <div className="bg-red-50 text-red-600 p-3 rounded-md text-sm border border-red-100 flex items-center">
-                    <AlertTriangle className="h-4 w-4 mr-2" />
+                <div className="error-banner">
+                    <AlertTriangle size={16} />
                     {error}
                 </div>
             )}
 
-            {/* ACTIVE SESSION VIEW (Cashier closing the day) */}
-            {activeSession ? (
-                <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-                    <div className="bg-blue-50 px-6 py-4 border-b border-blue-100 flex items-center justify-between">
-                        <div className="flex items-center text-blue-800 font-medium">
-                            <Wallet className="h-5 w-5 mr-2" />
-                            Session Open for {format(new Date(), "MMMM d, yyyy")}
-                        </div>
-                        <span className="text-sm text-blue-600">Opening Cash: KES {Number(activeSession.opening_cash).toLocaleString()}</span>
+            {/* SESSION MANAGEMENT (OPEN / CLOSE) */}
+            {activeSession && liveSummary ? (
+                <div className="fin-card" style={{ marginBottom: "2rem", border: "2px solid #bfdbfe" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.5rem" }}>
+                        <h3 style={{ margin: 0, color: "#1e40af", textTransform: "none", display: "flex", alignItems: "center", gap: "8px" }}>
+                            <Lock size={20} /> Session Active for {format(new Date(), "MMMM d, yyyy")}
+                        </h3>
                     </div>
 
-                    <div className="p-6">
-                        <h3 className="font-semibold text-slate-900 mb-4">Close Till (Cash Up)</h3>
-                        <form onSubmit={handleClose} className="space-y-4 max-w-md">
-                            <div>
-                                <label className="block text-sm font-medium text-slate-700 mb-1">Actual Cash Counted (KES)</label>
-                                <input
-                                    required
-                                    type="number"
-                                    step="0.01"
-                                    value={actualCash}
-                                    onChange={(e) => setActualCash(e.target.value)}
-                                    placeholder="e.g. 15000"
-                                    className="w-full text-lg rounded-md border border-slate-300 px-3 py-2 focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                                />
-                                <p className="text-xs text-slate-500 mt-1">Enter the total cash physically in the drawer right now.</p>
+                    {/* LIVE SUMMARY GRID */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mb-6">
+                        {liveSummary.channel_summaries.map((ch) => (
+                            <div key={`${ch.method}-${ch.detail_key}`} className="p-4 border border-slate-200 rounded-lg bg-slate-50">
+                                <div className="flex justify-between items-center mb-3">
+                                    <span className="font-semibold text-slate-800">
+                                        {ch.method} {ch.detail && `(${ch.detail})`}
+                                    </span>
+                                    <span className="text-xs text-slate-500 font-mono">Exp: KES {Number(ch.expected_balance).toLocaleString()}</span>
+                                </div>
+                                <div className="space-y-1 text-sm text-slate-600">
+                                    <div className="flex justify-between"><span>Opening</span><span>KES {Number(ch.opening_balance).toLocaleString()}</span></div>
+                                    <div className="flex justify-between text-green-700"><span>+ Received</span><span>KES {Number(ch.total_received).toLocaleString()}</span></div>
+                                    <div className="flex justify-between text-red-700"><span>- Refunds</span><span>KES {Number(ch.total_refunds).toLocaleString()}</span></div>
+                                    {Number(ch.total_expenses) > 0 && (
+                                        <div className="flex justify-between text-red-700"><span>- Expenses</span><span>KES {Number(ch.total_expenses).toLocaleString()}</span></div>
+                                    )}
+                                </div>
+                                <div className="mt-3 pt-3 border-t border-slate-300 flex justify-between items-center">
+                                    <span className="font-bold text-slate-800">Expected</span>
+                                    <span className="font-bold text-blue-700 text-lg">KES {Number(ch.expected_balance).toLocaleString()}</span>
+                                </div>
                             </div>
+                        ))}
+                    </div>
+
+                    <form onSubmit={handleClose} className="grid grid-cols-1 md:grid-cols-2 gap-6 border-t border-slate-200 pt-6">
+                        <div className="space-y-4">
+                            <h4 className="font-semibold text-slate-800">Enter Actual Closing Balances</h4>
+                            {liveSummary.channel_summaries.map((ch) => {
+                                const key = `${ch.method}-${ch.detail_key}`;
+                                return (
+                                    <div key={key}>
+                                        <label className="block text-sm font-medium text-slate-700 mb-1">
+                                            {ch.method} {ch.detail && `(${ch.detail})`} Counted
+                                        </label>
+                                        <input
+                                            required
+                                            type="number"
+                                            step="0.01"
+                                            value={actualBalances[key] || ""}
+                                            onChange={(e) => setActualBalances({ ...actualBalances, [key]: e.target.value })}
+                                            placeholder={`Expected: ${ch.expected_balance}`}
+                                            className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500"
+                                        />
+                                    </div>
+                                );
+                            })}
                             <div>
                                 <label className="block text-sm font-medium text-slate-700 mb-1">Notes (optional)</label>
                                 <input
                                     type="text"
                                     value={notes}
                                     onChange={(e) => setNotes(e.target.value)}
-                                    placeholder="e.g. Left KES 500 for change"
-                                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                                    placeholder="e.g. KES 500 left for change"
+                                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500"
                                 />
                             </div>
+                        </div>
+                        <div className="flex flex-col justify-end">
                             <button
                                 type="submit"
                                 disabled={isSubmitting}
-                                className="w-full py-3 bg-blue-600 text-white rounded-lg font-semibold hover:bg-blue-700 disabled:opacity-50 flex justify-center items-center"
+                                className="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
                             >
-                                {isSubmitting ? <Loader2 className="h-5 w-5 animate-spin" /> : "Close Session & Calculate Variance"}
+                                {isSubmitting ? <Loader2 size={18} className="animate-spin" /> : <CheckCircle2 size={18} />}
+                                {isSubmitting ? "Processing..." : "Close Session & Reconcile"}
                             </button>
-                        </form>
-                    </div>
+                        </div>
+                    </form>
                 </div>
             ) : (
-                /* NO ACTIVE SESSION (Start the day) */
-                <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 max-w-md">
-                    <h3 className="font-semibold text-slate-900 mb-4">Start Your Day</h3>
-                    <form onSubmit={handleOpen} className="space-y-4">
-                        <div>
-                            <label className="block text-sm font-medium text-slate-700 mb-1">Opening Cash (KES)</label>
-                            <input
-                                required
-                                type="number"
-                                step="0.01"
-                                value={openingCash}
-                                onChange={(e) => setOpeningCash(e.target.value)}
-                                placeholder="e.g. 2000"
-                                className="w-full text-lg rounded-md border border-slate-300 px-3 py-2 focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                            />
-                            <p className="text-xs text-slate-500 mt-1">How much cash is already in the drawer to start?</p>
+                <div className="fin-card" style={{ marginBottom: "2rem", border: "2px solid #bbf7d0" }}>
+                    <h3 style={{ margin: 0, color: "#166534", textTransform: "none", marginBottom: "1.5rem" }}>
+                        Start Your Day
+                    </h3>
+                    <form onSubmit={(e) => handleOpen(e, false)} className="space-y-4">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+                            {displayChannels.map((ch) => (
+                                <div key={ch.id}>
+                                    <label className="block text-sm font-medium text-slate-700 mb-1">
+                                        {ch.method} {ch.detail && `(${ch.detail})`} Opening
+                                    </label>
+                                    <input
+                                        type="number"
+                                        step="0.01"
+                                        value={openingBalances[ch.id] || ""}
+                                        onChange={(e) => handleBalanceChange(ch.id, e.target.value)}
+                                        placeholder="0.00"
+                                        className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-green-500"
+                                    />
+                                </div>
+                            ))}
                         </div>
-                        <button
-                            type="submit"
-                            disabled={isSubmitting}
-                            className="w-full py-3 bg-green-600 text-white rounded-lg font-semibold hover:bg-green-700 disabled:opacity-50 flex justify-center items-center"
-                        >
-                            {isSubmitting ? <Loader2 className="h-5 w-5 animate-spin" /> : "Open Session"}
-                        </button>
+                        <div className="flex flex-col sm:flex-row gap-3 pt-2">
+                            <button
+                                type="submit"
+                                disabled={isSubmitting}
+                                className="px-6 py-2.5 bg-green-600 hover:bg-green-700 text-white rounded-lg font-semibold transition-colors disabled:opacity-50"
+                            >
+                                {isSubmitting ? "Opening..." : "Open Session with Balances"}
+                            </button>
+                            <button
+                                type="button"
+                                onClick={(e) => handleOpen(e, true)}
+                                disabled={isSubmitting}
+                                className="px-6 py-2.5 bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 rounded-lg font-semibold transition-colors disabled:opacity-50"
+                            >
+                                Open with Zero Balances
+                            </button>
+                        </div>
                     </form>
                 </div>
             )}
 
-            {/* SESSION HISTORY */}
-            <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-                <div className="px-6 py-4 border-b border-slate-200">
-                    <h3 className="font-semibold text-slate-900">Session History</h3>
+            {/* FINANCIAL INTELLIGENCE GRID */}
+            {summary && (
+                <div className="financial-grid">
+                    <div className="fin-hero">
+                        <div>
+                            <h2>Total Revenue Today</h2>
+                            <div className="hero-amount">KES {Number(summary.total_revenue).toLocaleString(undefined, { minimumFractionDigits: 2 })}</div>
+                        </div>
+                        <div className="hero-stats">
+                            <div className="stat-item">
+                                <p>Gross Profit</p>
+                                <strong>KES {Number(summary.gross_profit).toLocaleString()}</strong>
+                            </div>
+                            <div className="stat-item">
+                                <p>Total Discounts</p>
+                                <strong>KES {Number(summary.total_discounts).toLocaleString()}</strong>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div className="fin-card">
+                        <h3><Wallet size={16} /> Tender Breakdown</h3>
+                        <div className="fin-row">
+                            <span className="fin-label">Cash Collected</span>
+                            <span className="fin-value success">KES {Number(summary.cash_collected).toLocaleString()}</span>
+                        </div>
+                        <div className="fin-row">
+                            <span className="fin-label">M-Pesa Collected</span>
+                            <span className="fin-value primary">KES {Number(summary.mpesa_collected).toLocaleString()}</span>
+                        </div>
+                        <div className="fin-row">
+                            <span className="fin-label">Credit Issued (On Account)</span>
+                            <span className="fin-value danger">KES {Number(summary.credit_issued).toLocaleString()}</span>
+                        </div>
+                    </div>
+
+                    <div className="fin-card">
+                        <h3><TrendingUp size={16} /> Adjustments</h3>
+                        <div className="fin-row">
+                            <span className="fin-label">Total Returns / Refunds</span>
+                            <span className="fin-value danger">KES {Number(summary.total_returns).toLocaleString()}</span>
+                        </div>
+                        <div className="fin-row">
+                            <span className="fin-label">Total Expenses</span>
+                            <span className="fin-value danger">KES {Number(summary.total_expenses).toLocaleString()}</span>
+                        </div>
+                        <div className="fin-row" style={{ borderTop: "2px solid #e2e8f0", marginTop: "0.5rem", paddingTop: "1rem" }}>
+                            <span className="fin-label" style={{ fontWeight: 600 }}>Expected Cash in Drawer</span>
+                            <span className="fin-value primary" style={{ fontSize: "1.2rem" }}>KES {Number(summary.expected_cash_in_drawer).toLocaleString()}</span>
+                        </div>
+                    </div>
                 </div>
-                <table className="w-full text-sm text-left">
-                    <thead className="bg-slate-50 text-slate-500 font-medium border-b border-slate-200">
+            )}
+
+            {/* SESSION HISTORY TABLE */}
+            <div className="sessions-panel">
+                <div className="sessions-header">
+                    <h3>Session History</h3>
+                </div>
+                <table className="sessions-table">
+                    <thead>
                         <tr>
-                            <th className="px-6 py-4">Date</th>
-                            <th className="px-6 py-4">Status</th>
-                            <th className="px-6 py-4">Opening</th>
-                            <th className="px-6 py-4">Expected</th>
-                            <th className="px-6 py-4">Counted</th>
-                            <th className="px-6 py-4">Variance</th>
+                            <th>Date</th>
+                            <th>Status</th>
+                            <th>Opening</th>
+                            <th>Expected</th>
+                            <th>Counted</th>
+                            <th>Variance</th>
                         </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100">
+                    <tbody>
                         {sessions.length === 0 ? (
                             <tr>
-                                <td colSpan={6} className="px-6 py-12 text-center text-slate-500">
+                                <td colSpan={6} style={{ textAlign: "center", padding: "2rem", color: "#94a3b8" }}>
                                     No sessions recorded yet.
                                 </td>
                             </tr>
                         ) : (
                             sessions.map((s) => (
-                                <tr key={s.id} className="hover:bg-slate-50">
-                                    <td className="px-6 py-4 font-medium text-slate-900">{format(new Date(s.session_date), "MMM d, yyyy")}</td>
-                                    <td className="px-6 py-4">
-                                        <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium ${s.status === "OPEN" ? "bg-blue-100 text-blue-700" : "bg-slate-100 text-slate-700"}`}>
+                                <tr key={s.id}>
+                                    <td style={{ fontWeight: 500 }}>{format(new Date(s.session_date), "MMM d, yyyy")}</td>
+                                    <td>
+                                        <span className={`status-badge ${s.status.toLowerCase()}`}>
                                             {s.status}
                                         </span>
                                     </td>
-                                    <td className="px-6 py-4 text-slate-600">KES {Number(s.opening_cash).toLocaleString()}</td>
-                                    <td className="px-6 py-4 text-slate-600">{s.expected_cash ? `KES ${Number(s.expected_cash).toLocaleString()}` : "—"}</td>
-                                    <td className="px-6 py-4 text-slate-600">{s.actual_cash ? `KES ${Number(s.actual_cash).toLocaleString()}` : "—"}</td>
-                                    <td className="px-6 py-4">
+                                    <td>KES {Number(s.opening_cash).toLocaleString()}</td>
+                                    <td>{s.expected_cash ? `KES ${Number(s.expected_cash).toLocaleString()}` : "—"}</td>
+                                    <td>{s.actual_cash ? `KES ${Number(s.actual_cash).toLocaleString()}` : "—"}</td>
+                                    <td>
                                         {s.variance ? (
-                                            <span className={`font-medium ${Number(s.variance) === 0 ? "text-green-600" : Number(s.variance) > 0 ? "text-blue-600" : "text-red-600"}`}>
+                                            <span style={{ fontWeight: 600, color: Number(s.variance) === 0 ? "#16a34a" : Number(s.variance) > 0 ? "#2563eb" : "#dc2626" }}>
                                                 {Number(s.variance) > 0 ? "+" : ""}{Number(s.variance).toLocaleString()}
                                             </span>
                                         ) : "—"}

@@ -1,51 +1,116 @@
-export function TableSkeleton({ rows = 5 }: { rows?: number }) {
+
+import "./LoadingSkeleton.css";
+
+type TableSkeletonProps = {
+    rows?: number;
+};
+
+type KPICardsSkeletonProps = {
+    count?: number;
+};
+
+type CardSkeletonProps = {
+    height?: string;
+};
+
+export function TableSkeleton({ rows = 5 }: TableSkeletonProps) {
     return (
-        <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden animate-pulse">
-            <div className="bg-slate-50 border-b border-slate-200 px-6 py-4 flex gap-6">
-                <div className="h-4 bg-slate-200 rounded w-32"></div>
-                <div className="h-4 bg-slate-200 rounded w-24"></div>
-                <div className="h-4 bg-slate-200 rounded w-20"></div>
-                <div className="h-4 bg-slate-200 rounded w-28"></div>
+        <div
+            className="ajx-skeleton-table ajx-skeleton-pulse"
+            aria-label="Loading table"
+            role="status"
+        >
+            <div className="ajx-skeleton-table-header">
+                <div className="ajx-skeleton-line ajx-w-32" />
+                <div className="ajx-skeleton-line ajx-w-24" />
+                <div className="ajx-skeleton-line ajx-w-20" />
+                <div className="ajx-skeleton-line ajx-w-28" />
             </div>
-            {Array.from({ length: rows }).map((_, i) => (
-                <div key={i} className="px-6 py-4 border-b border-slate-100 flex gap-6 items-center">
-                    <div className="h-4 bg-slate-200 rounded w-48"></div>
-                    <div className="h-4 bg-slate-200 rounded w-24"></div>
-                    <div className="h-6 bg-slate-200 rounded-full w-20"></div>
-                    <div className="h-4 bg-slate-200 rounded w-16"></div>
+
+            {Array.from({ length: rows }).map((_, index) => (
+                <div className="ajx-skeleton-table-row" key={index}>
+                    <div className="ajx-skeleton-line ajx-w-48" />
+                    <div className="ajx-skeleton-line ajx-w-24" />
+                    <div className="ajx-skeleton-pill" />
+                    <div className="ajx-skeleton-line ajx-w-16" />
                 </div>
             ))}
+
+            <span className="ajx-skeleton-sr-only">Loading table data...</span>
         </div>
     );
 }
 
 export function PageHeaderSkeleton() {
     return (
-        <div className="flex justify-between items-center animate-pulse">
-            <div>
-                <div className="h-8 w-48 bg-slate-200 rounded"></div>
-                <div className="h-4 w-72 bg-slate-200 rounded mt-2"></div>
+        <div
+            className="ajx-skeleton-page-header ajx-skeleton-pulse"
+            role="status"
+            aria-label="Loading page"
+        >
+            <div className="ajx-skeleton-page-title-group">
+                <div className="ajx-skeleton-line ajx-title-line" />
+                <div className="ajx-skeleton-line ajx-subtitle-line" />
             </div>
-            <div className="h-10 w-32 bg-slate-200 rounded"></div>
+
+            <div className="ajx-skeleton-button" />
+
+            <span className="ajx-skeleton-sr-only">Loading page...</span>
         </div>
     );
 }
 
-export function KPICardsSkeleton({ count = 3 }: { count?: number }) {
+export function KPICardsSkeleton({
+    count = 3,
+}: KPICardsSkeletonProps) {
+    const safeCount = Math.max(1, Math.min(6, count));
+
     return (
-        <div className={`grid grid-cols-1 md:grid-cols-${count} gap-6 animate-pulse`}>
-            {Array.from({ length: count }).map((_, i) => (
-                <div key={i} className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm h-32">
-                    <div className="h-4 bg-slate-200 rounded w-24"></div>
-                    <div className="h-8 bg-slate-200 rounded w-32 mt-4"></div>
+        <div
+            className={`ajx-skeleton-kpi-grid ajx-kpi-count-${safeCount} ajx-skeleton-pulse`}
+            role="status"
+            aria-label="Loading business statistics"
+        >
+            {Array.from({ length: safeCount }).map((_, index) => (
+                <div className="ajx-skeleton-kpi-card" key={index}>
+                    <div className="ajx-skeleton-kpi-top">
+                        <div className="ajx-skeleton-line ajx-kpi-label" />
+                        <div className="ajx-skeleton-icon" />
+                    </div>
+
+                    <div className="ajx-skeleton-line ajx-kpi-value" />
+                    <div className="ajx-skeleton-line ajx-kpi-caption" />
                 </div>
             ))}
+
+            <span className="ajx-skeleton-sr-only">
+                Loading business statistics...
+            </span>
         </div>
     );
 }
 
-export function CardSkeleton({ height = "h-64" }: { height?: string }) {
+export function CardSkeleton({
+    height = "h-64",
+}: CardSkeletonProps) {
     return (
-        <div className={`bg-white rounded-xl border border-slate-200 shadow-sm ${height} animate-pulse`}></div>
+        <div
+            className={`ajx-skeleton-card ajx-skeleton-pulse ${height}`}
+            role="status"
+            aria-label="Loading content"
+        >
+            <div className="ajx-skeleton-card-heading">
+                <div className="ajx-skeleton-line ajx-card-title" />
+                <div className="ajx-skeleton-line ajx-card-action" />
+            </div>
+
+            <div className="ajx-skeleton-card-content">
+                <div className="ajx-skeleton-line ajx-card-content-line" />
+                <div className="ajx-skeleton-line ajx-card-content-line short" />
+                <div className="ajx-skeleton-line ajx-card-content-line medium" />
+            </div>
+
+            <span className="ajx-skeleton-sr-only">Loading content...</span>
+        </div>
     );
 }

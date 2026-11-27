@@ -534,9 +534,9 @@ def save_held_order(
 ) -> HeldOrderDetail:
     """Persist the current cart as a held (DRAFT) order.
 
-    If a DRAFT already exists for the same (org, cashier, branch,
-    cart_session_id), its lines are replaced. This makes the frontend Hold
-    button idempotent.
+    If a DRAFT already exists for the same cashier and branch, its lines are
+    replaced. This guarantees that resuming and re-holding a cart updates the
+    existing order rather than generating a duplicate with a new order number.
     """
     _require_pos_user(current_user)
     _expire_stale_holds(db, current_user.organization_id, current_user.id)
@@ -551,6 +551,8 @@ def save_held_order(
         if not customer:
             raise HTTPException(status_code=404, detail="Customer not found")
 
+    # FIX: Find the existing draft for this cashier in this branch.
+    # If they are reholding a resumed order, update it instead of creating a new one.
     existing = db.execute(
         select(Order)
         .where(
@@ -558,10 +560,10 @@ def save_held_order(
             Order.cashier_id == current_user.id,
             Order.branch_id == current_user.branch_id,
             Order.status == OrderStatus.DRAFT,
-            Order.cart_session_id == payload.cart_session_id,
         )
+        .order_by(Order.created_at.desc())
         .with_for_update()
-    ).scalar_one_or_none()
+    ).scalars().first()
 
     prepared, subtotal, item_discount_total, allocations, order_discount_amount = _prepare_lines(
         db,

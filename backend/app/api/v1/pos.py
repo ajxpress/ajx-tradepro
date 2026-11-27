@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from urllib.parse import urlsplit
 from uuid import UUID
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func, select
@@ -14,8 +15,12 @@ from sqlalchemy import update as sa_update
 from sqlalchemy.orm import Session
 
 from app.api import deps
+from app.api.deps import get_client_ip, get_user_agent
 from app.core.config import settings as app_settings
+from app.core.permissions import require_permission
+from app.core import mpesa_config
 from app.core.security import verify_password
+from app.models.audit_log import AuditAction
 from app.models.branch import Branch
 from app.models.customer import Customer
 from app.models.enums import (
@@ -25,7 +30,8 @@ from app.models.enums import (
     Role,
     SerialStatus,
 )
-from app.models.mpesa_transaction import MpesaTransaction
+# Changed from MpesaTransaction to MpesaAttempt (M1)
+from app.models.mpesa_attempt import MpesaAttempt
 from app.models.order import Order, SaleItem
 from app.models.organization import Organization
 from app.models.payment import Payment, PaymentAllocation
@@ -43,8 +49,9 @@ from app.schemas.pos import (
     ReceiptLine,
     ReceiptResponse,
 )
+from app.services.audit import log_audit
 from app.services.costing import CostingService
-from app.services.mpesa_client import initiate_stk_push, normalize_phone, query_stk_status
+from app.services.mpesa import DarajaClient, normalize_phone, MpesaError
 from app.services.order_number import OrderNumberService
 from app.services.pricing import (
     MONEY,
@@ -83,13 +90,10 @@ def _finalize_serialized_items(db: Session, sale_items: list[SaleItem]) -> None:
 def checkout(
     *,
     db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.get_current_user),
+    current_user: User = Depends(require_permission("create_order")),
     payload: CheckoutRequest,
 ) -> CheckoutResponse:
     """Create an order using catalog prices and server-calculated discounts."""
-    if current_user.role not in [Role.OWNER, Role.MANAGER, Role.CASHIER]:
-        raise HTTPException(status_code=403, detail="Not enough permissions")
-
     if not current_user.branch_id:
         raise HTTPException(status_code=400, detail="User must be assigned to a branch")
 
@@ -116,8 +120,9 @@ def checkout(
             if bc:
                 product = db.get(Product, bc.product_id)
 
-        if not product or product.organization_id != current_user.organization_id:
-            raise HTTPException(status_code=404, detail=f"Product not found for line {line}")
+        # BRANCH ISOLATION: Ensure product belongs to the user's branch!
+        if not product or product.organization_id != current_user.organization_id or product.branch_id != current_user.branch_id:
+            raise HTTPException(status_code=404, detail=f"Product not found or not available in your branch for line {line}")
 
         tier = db.execute(
             select(ProductPriceTier).where(
@@ -130,9 +135,14 @@ def checkout(
         if not tier:
             raise HTTPException(status_code=400, detail=f"Invalid tier for product {product.name}")
 
+        # FIX: Resolve per-line price_type ONCE, before any checks
+        line_price_type = line.price_type or payload.price_type
+
         base_qty = line.quantity * tier.base_unit_quantity
+        
+        # FIX: Use line_price_type (previously referenced before assignment)
         if (
-            payload.price_type.value == "WHOLESALE"
+            line_price_type.value == "WHOLESALE"
             and product.minimum_wholesale_quantity is not None
             and base_qty < product.minimum_wholesale_quantity
         ):
@@ -151,7 +161,7 @@ def checkout(
             )
 
         try:
-            original_unit_price = price_for_quantity(tier, payload.price_type, line.quantity)
+            original_unit_price = price_for_quantity(tier, line_price_type, line.quantity)
             line_gross = money(line.quantity * original_unit_price)
             item_discount = calculate_discount(line_gross, line.discount)
         except ValueError as exc:
@@ -202,6 +212,7 @@ def checkout(
                 "warranty_end": warranty_end,
                 "today": today,
                 "original_unit_price": original_unit_price,
+                "line_price_type": line_price_type,  # <--- Save for SaleItem loop
             }
         )
         subtotal += line_gross
@@ -263,13 +274,16 @@ def checkout(
         line_tax = money(line_total * product.tax_rate)
         line_profit = line_total - prepared["line_cogs"]
 
+        # FIX: Use per-line price type from prepared_lines
+        line_price_type = prepared["line_price_type"]
+
         sale_item = SaleItem(
             organization_id=current_user.organization_id,
             order_id=order.id,
             product_id=product.id,
             tier_id=tier.id,
             tier_name_snapshot=tier.tier_name,
-            price_type_snapshot=payload.price_type.value,
+            price_type_snapshot=line_price_type.value,  # <--- Use per-line
             base_unit_quantity=prepared["base_qty"],
             quantity_sold=prepared["quantity"],
             unit_price=final_unit_price.quantize(MONEY, rounding=ROUND_HALF_UP),
@@ -309,7 +323,7 @@ def checkout(
 def approve_order_discount(
     *,
     db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.get_current_user),
+    current_user: User = Depends(require_permission("approve_discount")),
     order_id: UUID,
     payload: DiscountApprovalRequest,
 ) -> CheckoutResponse:
@@ -352,6 +366,15 @@ def approve_order_discount(
     order.status = OrderStatus.PENDING_PAYMENT
     order.discount_approved_by_user_id = approver.id
     order.discount_approved_at = datetime.now(timezone.utc)
+    log_audit(
+        db,
+        action=AuditAction.DISCOUNT,
+        organization_id=current_user.organization_id,
+        actor_user_id=current_user.id,
+        entity_type="Order",
+        entity_id=str(order.id),
+        description=f"Discount approved by {approver.full_name} on order {order.order_code}",
+    )
     db.commit()
     db.refresh(order)
     return order
@@ -361,7 +384,7 @@ def approve_order_discount(
 def cancel_unsettled_order(
     *,
     db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.get_current_user),
+    current_user: User = Depends(require_permission("cancel_order")),
     order_id: UUID,
 ) -> CheckoutResponse:
     order = db.execute(
@@ -374,8 +397,7 @@ def cancel_unsettled_order(
     ).scalar_one_or_none()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
-    if current_user.role not in [Role.OWNER, Role.MANAGER, Role.CASHIER]:
-        raise HTTPException(status_code=403, detail="Not enough permissions")
+
     if current_user.role == Role.CASHIER and order.cashier_id != current_user.id:
         raise HTTPException(status_code=403, detail="Cashiers can only cancel their own orders")
     if order.status not in [OrderStatus.PENDING_APPROVAL, OrderStatus.PENDING_PAYMENT]:
@@ -425,7 +447,7 @@ def cancel_unsettled_order(
 def pay_order(
     *,
     db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.get_current_user),
+    current_user: User = Depends(require_permission("take_payment")),
     order_id: UUID,
     payload: PaymentRequest,
 ) -> PaymentResponse:
@@ -539,6 +561,9 @@ def pay_order(
         amount=payload.amount,
         change_given=change,
         payment_reference=manual_mpesa_reference or payload.payment_reference,
+        # NEW: channel detail drives multi-channel reconciliation
+        # (TILL / PAYBILL / POCHI etc). Falls back to None for old clients.
+        payment_method_detail=getattr(payload, "payment_method_detail", None),
         idempotency_key=payment_idempotency_key,
         actor_user_id=current_user.id,
         confirmed_at=datetime.now(timezone.utc) if payload.method in [PaymentMethod.CASH, PaymentMethod.ON_ACCOUNT] or manual_mpesa_reference else None,
@@ -606,7 +631,6 @@ def pay_order(
         payment_reference=payment.payment_reference,
     )
 
-
 @router.get("/orders/{order_id}/receipt", response_model=ReceiptResponse)
 def get_receipt(
     *,
@@ -629,23 +653,24 @@ def get_receipt(
     branch = db.get(Branch, order.branch_id)
     cashier = db.get(User, order.cashier_id) if order.cashier_id else None
     org = db.get(Organization, order.organization_id)
+    
+    # Pull settings from BOTH org and branch
     org_settings = dict(org.settings or {}) if org else {}
+    branch_settings = dict(branch.settings or {}) if branch else {}
 
-    # Build receipt lines (round quantity to the product's precision)
     lines = []
     for item in order.items:
         product = db.get(Product, item.product_id)
         serial = db.get(SerialNumber, item.serial_number_id) if item.serial_number_id else None
-        
-        # Round to sensible precision based on base unit
+
         precision = 0
         if product and product.quantity_precision:
             precision = product.quantity_precision
-        
+
         rounded_qty = Decimal(str(item.quantity_sold)).quantize(
             Decimal("1." + "0" * precision) if precision > 0 else Decimal("1")
         )
-        
+
         lines.append(
             ReceiptLine(
                 product_name=product.name if product else "Unknown",
@@ -662,7 +687,6 @@ def get_receipt(
             )
         )
 
-    # Get the payment(s) — may be split
     payments = db.execute(
         select(Payment)
         .join(PaymentAllocation, PaymentAllocation.payment_id == Payment.id)
@@ -672,7 +696,6 @@ def get_receipt(
         )
     ).scalars().all()
 
-    # Aggregate payment info
     total_paid = sum(
         (p.amount for p in payments if p.method != PaymentMethod.ON_ACCOUNT),
         Decimal("0"),
@@ -682,14 +705,12 @@ def get_receipt(
         Decimal("0"),
     )
     total_change = sum((p.change_given for p in payments), Decimal("0"))
-    
-    # Payment method summary (e.g. "CASH + MPESA" if split)
+
     if len(payments) == 1:
         payment_method = payments[0].method.value
         payment_reference = payments[0].payment_reference
     elif len(payments) > 1:
         payment_method = " + ".join(sorted(set(p.method.value for p in payments)))
-        # Show all references joined
         refs = [p.payment_reference for p in payments if p.payment_reference]
         payment_reference = ", ".join(refs) if refs else None
     else:
@@ -698,8 +719,9 @@ def get_receipt(
 
     return ReceiptResponse(
         organization_name=org.name if org else "AJX TRADEPRO",
-        organization_phone=org_settings.get("phone"),
-        organization_address=org_settings.get("address"),
+        # Prefer branch specific contact info, fallback to org
+        organization_phone=branch_settings.get("phone") or branch.phone or org_settings.get("phone"),
+        organization_address=branch_settings.get("address") or branch.address or org_settings.get("address"),
         organization_tax_pin=org_settings.get("tax_pin"),
         branch_name=branch.name if branch else "Unknown",
         cashier_name=cashier.full_name if cashier else "Unknown",
@@ -715,7 +737,15 @@ def get_receipt(
         change=total_change,
         payment_method=payment_method,
         payment_reference=payment_reference,
+        
+        # New Receipt Settings fields
+        header_text=branch_settings.get("header_text"),
+        footer_text=branch_settings.get("footer_text") or "Thank you for shopping!",
+        paper_size=branch_settings.get("paper_size") or "80mm",
+        show_tax_pin=branch_settings.get("show_tax_pin", True),
+        show_cashier_name=branch_settings.get("show_cashier_name", True),
     )
+
 
 # ============================================================
 # M-PESA STK PUSH
@@ -725,13 +755,12 @@ def get_receipt(
 def initiate_order_mpesa_stk_push(
     *,
     db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.get_current_user),
+    current_user: User = Depends(require_permission("take_payment")),
     order_id: UUID,
     payload: dict,
 ):
     """Initiate an M-Pesa STK Push for an order's total amount."""
-    if current_user.role not in [Role.OWNER, Role.MANAGER, Role.CASHIER]:
-        raise HTTPException(status_code=403, detail="Not enough permissions")
+    from app.services.mpesa.config_helper import get_branch_mpesa_credentials
 
     order = db.execute(
         select(Order).where(
@@ -746,86 +775,105 @@ def initiate_order_mpesa_stk_push(
     if order.status != OrderStatus.PENDING_PAYMENT:
         raise HTTPException(status_code=400, detail=f"Order is {order.status.value}, cannot initiate payment")
 
+    # Check for existing PENDING attempt to prevent duplicate STK pushes
     existing_pending = db.execute(
-        select(MpesaTransaction).where(
-            MpesaTransaction.order_id == order.id,
-            MpesaTransaction.status == "PENDING",
+        select(MpesaAttempt).where(
+            MpesaAttempt.order_id == order.id,
+            MpesaAttempt.status == "PENDING",
         )
     ).scalar_one_or_none()
 
     if existing_pending:
         raise HTTPException(status_code=409, detail="An M-Pesa payment request is already pending for this order.")
 
-    mpesa = _get_org_mpesa_settings(db, current_user.organization_id)
+    # 1. Load Branch Credentials
+    mpesa_creds = get_branch_mpesa_credentials(db, order.branch_id)
 
-    if not mpesa.get("mpesa_enabled"):
-        raise HTTPException(status_code=400, detail="M-Pesa is not enabled for this organization.")
-
-    if not all(
-        [
-            mpesa.get("mpesa_consumer_key"),
-            mpesa.get("mpesa_consumer_secret"),
-            mpesa.get("mpesa_shortcode"),
-            mpesa.get("mpesa_passkey"),
-        ]
-    ):
-        raise HTTPException(status_code=400, detail="M-Pesa credentials are incomplete.")
-
+    # 2. Validate Input
     phone = payload.get("phone", "").strip()
     normalized_phone = normalize_phone(phone)
+    
     total_amount = float(order.total)
-
     if total_amount < 1 or not total_amount.is_integer():
         raise HTTPException(status_code=400, detail="M-Pesa requires a whole-shilling order total of at least KES 1.")
 
-    callback_url = (app_settings.MPESA_CALLBACK_URL or "").strip()
-    parts = urlsplit(callback_url)
-    if parts.scheme != "https" or not parts.netloc or parts.hostname == "example.com":
-        raise HTTPException(
-            status_code=503,
-            detail="A public HTTPS M-Pesa callback URL must be configured before STK Push can be used.",
-        )
+    channel_type = str(payload.get("channel_type") or "TILL").upper()
+    account_number = payload.get("account_number") # Paybill requires this
+    
+    # Find the selected channel in the branch's config (if any)
+    matched_channel = next(
+        (c for c in mpesa_creds["channels"] if c.get("method") == "MPESA" and c.get("detail") == channel_type), 
+        None
+    )
+
+    # 3. Call Daraja
+    client = DarajaClient(
+        consumer_key=mpesa_creds["consumer_key"],
+        consumer_secret=mpesa_creds["consumer_secret"],
+        shortcode=mpesa_creds["shortcode"],
+        passkey=mpesa_creds["passkey"],
+        environment=mpesa_creds["environment"],
+    )
 
     try:
-        result = initiate_stk_push(
-            consumer_key=mpesa["mpesa_consumer_key"],
-            consumer_secret=mpesa["mpesa_consumer_secret"],
-            shortcode=mpesa["mpesa_shortcode"],
-            passkey=mpesa["mpesa_passkey"],
+        result = client.stk_push(
             phone=normalized_phone,
             amount=total_amount,
             account_reference=order.order_code,
             transaction_desc=f"Order {order.order_code}",
-            callback_url=callback_url,
-            env=mpesa.get("mpesa_env") or "sandbox",
-            method=mpesa.get("mpesa_method") or "TILL",
-            account_number=mpesa.get("mpesa_account_number"),
+            callback_url=mpesa_config.get_callback_url(),
+            channel_type=channel_type,
+            account_number=account_number,
         )
-    except HTTPException:
-        raise
+    except MpesaError as e:
+        # Log the failure in a FAILED attempt for audit purposes
+        attempt = MpesaAttempt(
+            organization_id=current_user.organization_id,
+            branch_id=order.branch_id,
+            order_id=order.id,
+            phone=normalized_phone,
+            amount=order.total,
+            account_reference=order.order_code,
+            channel_type=channel_type,
+            channel_id=matched_channel.get("id") if matched_channel else None,
+            shortcode_used=mpesa_creds["shortcode"],
+            account_number_used=account_number,
+            status="FAILED",
+            result_desc=str(e),
+            initiated_by_user_id=current_user.id,
+            finalized_at=datetime.now(timezone.utc),
+        )
+        db.add(attempt)
+        db.commit()
+        raise HTTPException(status_code=400, detail=str(e))
 
-    transaction = MpesaTransaction(
+    # 4. Save the PENDING Attempt
+    attempt = MpesaAttempt(
         organization_id=current_user.organization_id,
         branch_id=order.branch_id,
         order_id=order.id,
         phone=normalized_phone,
         amount=order.total,
         account_reference=order.order_code,
-        transaction_desc=f"Order {order.order_code}",
+        channel_type=channel_type,
+        channel_id=matched_channel.get("id") if matched_channel else None,
+        shortcode_used=mpesa_creds["shortcode"],
+        account_number_used=account_number,
         merchant_request_id=result.get("merchant_request_id"),
         checkout_request_id=result.get("checkout_request_id"),
         status="PENDING",
         initiated_by_user_id=current_user.id,
+        request_payload=result.get("raw"),
     )
-    db.add(transaction)
+    db.add(attempt)
     db.commit()
-    db.refresh(transaction)
+    db.refresh(attempt)
 
     return {
         "success": True,
-        "mpesa_transaction_id": str(transaction.id),
-        "checkout_request_id": transaction.checkout_request_id,
-        "message": "STK Push sent. Ask the customer to enter their M-Pesa PIN.",
+        "mpesa_attempt_id": str(attempt.id),
+        "checkout_request_id": attempt.checkout_request_id,
+        "message": result.get("customer_message") or "STK Push sent. Ask the customer to enter their M-Pesa PIN.",
     }
 
 
@@ -837,12 +885,11 @@ def initiate_order_mpesa_stk_push(
 def get_order_mpesa_status(
     *,
     db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.get_current_user),
+    current_user: User = Depends(require_permission("view_mpesa_transactions")),
     order_id: UUID,
 ):
     """Poll the M-Pesa transaction status for an order."""
-    if current_user.role not in [Role.OWNER, Role.MANAGER, Role.CASHIER, Role.ACCOUNTANT]:
-        raise HTTPException(status_code=403, detail="Not enough permissions")
+    from app.services.mpesa.config_helper import get_branch_mpesa_credentials
 
     order = db.execute(
         select(Order).where(
@@ -854,77 +901,78 @@ def get_order_mpesa_status(
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
-    transaction = db.execute(
-        select(MpesaTransaction)
-        .where(MpesaTransaction.order_id == order.id)
-        .order_by(MpesaTransaction.created_at.desc())
+    # Find the transaction. We look at MpesaAttempt now instead of the old table.
+    attempt = db.execute(
+        select(MpesaAttempt)
+        .where(MpesaAttempt.order_id == order.id)
+        .order_by(MpesaAttempt.initiated_at.desc())
         .with_for_update()
     ).scalars().first()
 
-    if not transaction:
-        raise HTTPException(status_code=404, detail="No M-Pesa transaction for this order")
+    if not attempt:
+        raise HTTPException(status_code=404, detail="No M-Pesa attempt found for this order")
 
-    if transaction.status != "PENDING":
+    if attempt.status in ["SUCCESS", "FAILED", "CANCELLED", "RECONCILIATION_REQUIRED"]:
         return {
-            "mpesa_transaction_id": str(transaction.id),
-            "status": transaction.status,
-            "result_code": transaction.result_code,
-            "result_desc": transaction.result_desc,
-            "receipt_number": transaction.mpesa_receipt_number,
+            "mpesa_transaction_id": str(attempt.id),
+            "status": attempt.status,
+            "result_code": attempt.result_code,
+            "result_desc": attempt.result_desc,
+            "receipt_number": attempt.mpesa_receipt,
             "order_status": order.status.value,
-            "reconciliation_required": transaction.status == "RECONCILIATION_REQUIRED",
+            "reconciliation_required": attempt.status == "RECONCILIATION_REQUIRED",
         }
 
-    mpesa = _get_org_mpesa_settings(db, current_user.organization_id)
+    # If PENDING, fetch the exact channel credentials used in the attempt
+    try:
+        mpesa_creds = get_branch_mpesa_credentials(db, order.branch_id, attempt.channel_id)
+    except HTTPException:
+        mpesa_creds = None
 
-    if not (
-        mpesa.get("mpesa_consumer_key")
-        and mpesa.get("mpesa_consumer_secret")
-        and transaction.checkout_request_id
-    ):
+    if not (mpesa_creds and mpesa_creds["consumer_key"] and attempt.checkout_request_id):
         return {
-            "mpesa_transaction_id": str(transaction.id),
-            "status": transaction.status,
-            "result_code": transaction.result_code,
-            "result_desc": transaction.result_desc or "Waiting for M-Pesa confirmation.",
-            "receipt_number": transaction.mpesa_receipt_number,
+            "mpesa_transaction_id": str(attempt.id),
+            "status": attempt.status,
+            "result_code": attempt.result_code,
+            "result_desc": attempt.result_desc or "Waiting for M-Pesa confirmation.",
+            "receipt_number": attempt.mpesa_receipt,
             "order_status": order.status.value,
         }
 
     try:
-        if transaction.result_code is not None:
+        if attempt.result_code is not None:
             status_data = {
-                "result_code": transaction.result_code,
-                "result_desc": transaction.result_desc,
-                "receipt_number": transaction.mpesa_receipt_number,
+                "result_code": attempt.result_code,
+                "result_desc": attempt.result_desc,
+                "receipt_number": attempt.mpesa_receipt,
             }
         else:
-            status_data = query_stk_status(
-                consumer_key=mpesa["mpesa_consumer_key"],
-                consumer_secret=mpesa["mpesa_consumer_secret"],
-                shortcode=mpesa["mpesa_shortcode"],
-                passkey=mpesa["mpesa_passkey"],
-                checkout_request_id=transaction.checkout_request_id,
-                env=mpesa.get("mpesa_env") or "sandbox",
+            client = DarajaClient(
+                consumer_key=mpesa_creds["consumer_key"],
+                consumer_secret=mpesa_creds["consumer_secret"],
+                shortcode=mpesa_creds["shortcode"],
+                passkey=mpesa_creds["passkey"],
+                environment=mpesa_creds["environment"],
             )
-    except HTTPException as exc:
+            status_data = client.query_status(checkout_request_id=attempt.checkout_request_id)
+    except Exception as exc:
         return {
-            "mpesa_transaction_id": str(transaction.id),
-            "status": transaction.status,
-            "result_code": transaction.result_code,
-            "result_desc": str(exc.detail),
-            "receipt_number": transaction.mpesa_receipt_number,
+            "mpesa_transaction_id": str(attempt.id),
+            "status": attempt.status,
+            "result_code": attempt.result_code,
+            "result_desc": str(exc),
+            "receipt_number": attempt.mpesa_receipt,
             "order_status": order.status.value,
         }
 
     result_code_value = status_data.get("result_code")
     if result_code_value is None:
         return {
-            "mpesa_transaction_id": str(transaction.id),
-            "status": transaction.status,
-            "result_code": transaction.result_code,
+            "mpesa_transaction_id": str(attempt.id),
+            "status": attempt.status,
+            "result_code": attempt.result_code,
             "result_desc": status_data.get("result_desc") or "M-Pesa confirmation is still pending.",
-            "receipt_number": transaction.mpesa_receipt_number,
+            "receipt_number": attempt.mpesa_receipt,
             "order_status": order.status.value,
         }
 
@@ -933,56 +981,58 @@ def get_order_mpesa_status(
 
     if result_code not in {"0", "1032", "1037", "1", "2001"}:
         return {
-            "mpesa_transaction_id": str(transaction.id),
-            "status": transaction.status,
-            "result_code": transaction.result_code,
+            "mpesa_transaction_id": str(attempt.id),
+            "status": attempt.status,
+            "result_code": attempt.result_code,
             "result_desc": str(result_desc or "Confirmation pending."),
-            "receipt_number": transaction.mpesa_receipt_number,
+            "receipt_number": attempt.mpesa_receipt,
             "order_status": order.status.value,
         }
 
-    transaction.result_code = result_code
+    attempt.result_code = result_code
     if result_desc is not None:
-        transaction.result_desc = str(result_desc)
+        attempt.result_desc = str(result_desc)
 
     if result_code in {"1032", "1037", "2001", "1"}:
-        transaction.status = "CANCELLED" if result_code in {"1032", "1037", "2001"} else "FAILED"
+        attempt.status = "CANCELLED" if result_code in {"1032", "1037", "2001"} else "FAILED"
+        attempt.finalized_at = datetime.now(timezone.utc)
         db.commit()
-        db.refresh(transaction)
+        db.refresh(attempt)
         db.refresh(order)
         return {
-            "mpesa_transaction_id": str(transaction.id),
-            "status": transaction.status,
-            "result_code": transaction.result_code,
-            "result_desc": transaction.result_desc,
-            "receipt_number": transaction.mpesa_receipt_number,
+            "mpesa_transaction_id": str(attempt.id),
+            "status": attempt.status,
+            "result_code": attempt.result_code,
+            "result_desc": attempt.result_desc,
+            "receipt_number": attempt.mpesa_receipt,
             "order_status": order.status.value,
         }
 
-    receipt_number = status_data.get("receipt_number") or transaction.mpesa_receipt_number
+    receipt_number = status_data.get("receipt_number") or attempt.mpesa_receipt
     if receipt_number:
         receipt_number = str(receipt_number).strip()
-        transaction.mpesa_receipt_number = receipt_number
+        attempt.mpesa_receipt = receipt_number
 
     if (
         order.status != OrderStatus.PENDING_PAYMENT
-        or not math.isclose(float(transaction.amount), float(order.total), rel_tol=0, abs_tol=0.01)
+        or not math.isclose(float(attempt.amount), float(order.total), rel_tol=0, abs_tol=0.01)
         or not receipt_number
     ):
-        transaction.status = "RECONCILIATION_REQUIRED"
-        transaction.result_desc = (
-            f"{transaction.result_desc or ''} "
+        attempt.status = "RECONCILIATION_REQUIRED"
+        attempt.result_desc = (
+            f"{attempt.result_desc or ''} "
             "Safaricom confirmed payment, but the order state, amount, or receipt requires manual verification."
         ).strip()
+        attempt.finalized_at = datetime.now(timezone.utc)
         db.commit()
-        db.refresh(transaction)
+        db.refresh(attempt)
         db.refresh(order)
         return {
-            "mpesa_transaction_id": str(transaction.id),
-            "status": transaction.status,
-            "result_code": transaction.result_code,
-            "result_desc": transaction.result_desc,
-            "receipt_number": transaction.mpesa_receipt_number,
+            "mpesa_transaction_id": str(attempt.id),
+            "status": attempt.status,
+            "result_code": attempt.result_code,
+            "result_desc": attempt.result_desc,
+            "receipt_number": attempt.mpesa_receipt,
             "order_status": order.status.value,
             "reconciliation_required": True,
         }
@@ -999,16 +1049,17 @@ def get_order_mpesa_status(
         ).scalar_one_or_none()
 
         if duplicate_receipt:
-            transaction.status = "RECONCILIATION_REQUIRED"
-            transaction.result_desc = "This M-Pesa receipt is already associated with another order."
+            attempt.status = "RECONCILIATION_REQUIRED"
+            attempt.result_desc = "This M-Pesa receipt is already associated with another order."
+            attempt.finalized_at = datetime.now(timezone.utc)
             db.commit()
-            db.refresh(transaction)
+            db.refresh(attempt)
             return {
-                "mpesa_transaction_id": str(transaction.id),
-                "status": transaction.status,
-                "result_code": transaction.result_code,
-                "result_desc": transaction.result_desc,
-                "receipt_number": transaction.mpesa_receipt_number,
+                "mpesa_transaction_id": str(attempt.id),
+                "status": attempt.status,
+                "result_code": attempt.result_code,
+                "result_desc": attempt.result_desc,
+                "receipt_number": attempt.mpesa_receipt,
                 "order_status": order.status.value,
                 "reconciliation_required": True,
             }
@@ -1026,17 +1077,18 @@ def get_order_mpesa_status(
 
         if claimed.rowcount != 1:
             db.rollback()
-            transaction = db.get(MpesaTransaction, transaction.id)
-            if transaction:
-                transaction.status = "RECONCILIATION_REQUIRED"
-                transaction.result_code = "0"
-                transaction.mpesa_receipt_number = receipt_number
-                transaction.result_desc = "Concurrent modification — manual check needed."
+            attempt = db.get(MpesaAttempt, attempt.id)
+            if attempt:
+                attempt.status = "RECONCILIATION_REQUIRED"
+                attempt.result_code = "0"
+                attempt.mpesa_receipt = receipt_number
+                attempt.result_desc = "Concurrent modification — manual check needed."
+                attempt.finalized_at = datetime.now(timezone.utc)
                 db.commit()
-                db.refresh(transaction)
+                db.refresh(attempt)
             order = db.get(Order, order_id)
             return {
-                "mpesa_transaction_id": str(transaction.id) if transaction else None,
+                "mpesa_transaction_id": str(attempt.id) if attempt else None,
                 "status": "RECONCILIATION_REQUIRED",
                 "result_code": "0",
                 "result_desc": "Concurrent modification — manual check needed.",
@@ -1065,6 +1117,7 @@ def get_order_mpesa_status(
             amount=order.total,
             change_given=Decimal("0"),
             payment_reference=receipt_number,
+            payment_method_detail=attempt.channel_type,
             idempotency_key=f"mpesa-{receipt_number}",
             confirmed_at=datetime.now(timezone.utc),
             actor_user_id=current_user.id,
@@ -1080,25 +1133,29 @@ def get_order_mpesa_status(
         )
         db.add(alloc)
 
-        transaction.status = "SUCCESS"
-        transaction.result_desc = "M-Pesa payment confirmed and recorded successfully."
+        attempt.status = "SUCCESS"
+        attempt.result_desc = "M-Pesa payment confirmed and recorded successfully."
+        attempt.payment_id = payment.id
+        attempt.finalized_at = datetime.now(timezone.utc)
+        
         db.commit()
-        db.refresh(transaction)
+        db.refresh(attempt)
         db.refresh(order)
 
     except HTTPException:
         db.rollback()
-        transaction = db.get(MpesaTransaction, transaction.id)
-        if transaction:
-            transaction.status = "RECONCILIATION_REQUIRED"
-            transaction.result_code = "0"
-            transaction.mpesa_receipt_number = receipt_number
-            transaction.result_desc = "Safaricom confirmed payment, but internal processing failed."
+        attempt = db.get(MpesaAttempt, attempt.id)
+        if attempt:
+            attempt.status = "RECONCILIATION_REQUIRED"
+            attempt.result_code = "0"
+            attempt.mpesa_receipt = receipt_number
+            attempt.result_desc = "Safaricom confirmed payment, but internal processing failed."
+            attempt.finalized_at = datetime.now(timezone.utc)
             db.commit()
-            db.refresh(transaction)
+            db.refresh(attempt)
 
         return {
-            "mpesa_transaction_id": str(transaction.id) if transaction else None,
+            "mpesa_transaction_id": str(attempt.id) if attempt else None,
             "status": "RECONCILIATION_REQUIRED",
             "result_code": "0",
             "result_desc": "Internal processing failed after payment.",
@@ -1109,12 +1166,13 @@ def get_order_mpesa_status(
 
     except Exception:
         db.rollback()
-        transaction = db.get(MpesaTransaction, transaction.id)
-        if transaction:
-            transaction.status = "RECONCILIATION_REQUIRED"
-            transaction.result_code = "0"
-            transaction.mpesa_receipt_number = receipt_number
-            transaction.result_desc = "Safaricom confirmed payment, but an unexpected error prevented confirmation."
+        attempt = db.get(MpesaAttempt, attempt.id)
+        if attempt:
+            attempt.status = "RECONCILIATION_REQUIRED"
+            attempt.result_code = "0"
+            attempt.mpesa_receipt = receipt_number
+            attempt.result_desc = "Safaricom confirmed payment, but an unexpected error prevented confirmation."
+            attempt.finalized_at = datetime.now(timezone.utc)
             db.commit()
 
         raise HTTPException(
@@ -1123,11 +1181,142 @@ def get_order_mpesa_status(
         )
 
     return {
-        "mpesa_transaction_id": str(transaction.id),
-        "status": transaction.status,
-        "result_code": transaction.result_code,
-        "result_desc": transaction.result_desc,
-        "receipt_number": transaction.mpesa_receipt_number,
+        "mpesa_transaction_id": str(attempt.id),
+        "status": attempt.status,
+        "result_code": attempt.result_code,
+        "result_desc": attempt.result_desc,
+        "receipt_number": attempt.mpesa_receipt,
         "order_status": order.status.value,
         "reconciliation_required": False,
+    }
+
+@router.get("/orders")
+def list_orders(
+    *,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_user),
+    limit: int = 100,
+    skip: int = 0,
+    from_date: Optional[str] = None,
+    to_date: Optional[str] = None,
+):
+    """List orders for the current branch with optional date filtering."""
+
+    stmt = select(Order).where(
+        Order.organization_id == current_user.organization_id
+    )
+
+    # Branch isolation
+    if current_user.role != Role.OWNER or current_user.branch_id:
+        stmt = stmt.where(Order.branch_id == current_user.branch_id)
+
+    # Date filtering (PostgreSQL timezone-aware datetime)
+    if from_date:
+        try:
+            start_date = datetime.strptime(
+                from_date, "%Y-%m-%d"
+            ).replace(tzinfo=timezone.utc)
+        except ValueError:
+            raise HTTPException(
+                status_code=422,
+                detail="Invalid from_date. Use YYYY-MM-DD format."
+            )
+
+        stmt = stmt.where(Order.created_at >= start_date)
+
+    if to_date:
+        try:
+            end_date = datetime.strptime(
+                to_date, "%Y-%m-%d"
+            ).replace(tzinfo=timezone.utc) + timedelta(days=1)
+        except ValueError:
+            raise HTTPException(
+                status_code=422,
+                detail="Invalid to_date. Use YYYY-MM-DD format."
+            )
+
+        # Exclusive next-day boundary includes the entire selected day.
+        stmt = stmt.where(Order.created_at < end_date)
+
+    # Retrieve orders
+    stmt = (
+        stmt
+        .order_by(Order.created_at.desc())
+        .offset(skip)
+        .limit(limit)
+    )
+
+    orders = db.execute(stmt).scalars().all()
+
+    result = []
+
+    for o in orders:
+        cashier_name = "System"
+
+        if o.cashier_id:
+            cashier = db.get(User, o.cashier_id)
+            if cashier:
+                cashier_name = cashier.full_name
+
+        customer_name = None
+
+        if o.customer_id:
+            customer = db.get(Customer, o.customer_id)
+            if customer:
+                customer_name = customer.name
+
+        result.append({
+            "id": str(o.id),
+            "order_code": o.order_code,
+            "created_at": o.created_at.isoformat() if o.created_at else None,
+            "status": o.status.value,
+            "total": str(o.total),
+            "cashier_name": cashier_name,
+            "customer_name": customer_name,
+        })
+
+    return result
+
+
+@router.get("/scan/{barcode}")
+def scan_barcode(
+    *,
+    barcode: str,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_user),
+):
+    """Fast barcode lookup for barcode-mode POS."""
+    from app.models.product_barcode import ProductBarcode
+
+    bc = db.execute(
+        select(ProductBarcode)
+        .join(Product, Product.id == ProductBarcode.product_id)
+        .where(
+            ProductBarcode.organization_id == current_user.organization_id,
+            ProductBarcode.barcode == barcode.strip(),
+            Product.branch_id == current_user.branch_id,
+            Product.is_active.is_(True),
+        )
+    ).scalar_one_or_none()
+
+    if not bc:
+        raise HTTPException(status_code=404, detail=f"Barcode {barcode} not found in this branch")
+
+    product = db.get(Product, bc.product_id)
+    default_tier = next(
+        (t for t in product.price_tiers if t.is_default),
+        product.price_tiers[0] if product.price_tiers else None,
+    )
+
+    return {
+        "product_id": str(product.id),
+        "name": product.name,
+        "sku": product.sku,
+        "barcode": bc.barcode,
+        "base_unit": product.base_unit.value if hasattr(product.base_unit, "value") else str(product.base_unit),
+        "stock": str(product.stock_quantity_base_units),
+        "default_tier_id": str(default_tier.id) if default_tier else None,
+        "default_tier_name": default_tier.tier_name if default_tier else None,
+        "retail_price": str(default_tier.price) if default_tier else "0",
+        "wholesale_price": str(default_tier.wholesale_price) if default_tier and default_tier.wholesale_price else None,
     }

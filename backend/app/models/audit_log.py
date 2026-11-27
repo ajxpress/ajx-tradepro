@@ -14,6 +14,7 @@ class AuditAction(str, enum.Enum):
     LOGIN = "LOGIN"
     LOGOUT = "LOGOUT"
     LOGIN_FAILED = "LOGIN_FAILED"
+    BRANCH_SWITCHED = "BRANCH_SWITCHED"
     CREATE = "CREATE"
     UPDATE = "UPDATE"
     DELETE = "DELETE"
@@ -39,6 +40,7 @@ class AuditLog(Base):
     action: Mapped[AuditAction] = mapped_column(SAEnum(AuditAction, name="audit_action_enum"), nullable=False)
     entity_type: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     entity_id: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)   # <-- NEW
     reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     before: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB, nullable=True)
     after: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB, nullable=True)

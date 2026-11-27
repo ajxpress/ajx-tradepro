@@ -1,0 +1,245 @@
+/* ==========================================
+   AJX TRADEPRO - DASHBOARD WELCOME SECTION
+   ========================================== */
+
+.dashboard-welcome {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    padding: 28px 30px 18px;
+    color: #ffffff;
+    background: linear-gradient(120deg,
+            #071426 0%,
+            #0d1b30 55%,
+            #123d70 100%);
+    border: 1px solid rgba(46, 168, 255, 0.2);
+    border-radius: 20px;
+    box-shadow: 0 12px 30px rgba(7, 20, 38, 0.12);
+}
+
+.dashboard-welcome::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    top: -100px;
+    right: 8%;
+    width: 280px;
+    height: 280px;
+    background: rgba(46, 168, 255, 0.16);
+    filter: blur(75px);
+    border-radius: 50%;
+    pointer-events: none;
+}
+
+.dashboard-welcome::after {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    bottom: -120px;
+    left: 35%;
+    width: 240px;
+    height: 240px;
+    background: rgba(244, 185, 66, 0.09);
+    filter: blur(75px);
+    border-radius: 50%;
+    pointer-events: none;
+}
+
+.dashboard-welcome-content {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 25px;
+}
+
+.dashboard-welcome-message {
+    min-width: 0;
+}
+
+.dashboard-welcome-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 13px;
+    color: #64b5ff;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 1.8px;
+}
+
+.dashboard-welcome-label svg {
+    color: #f4b942;
+}
+
+.dashboard-welcome-message h1 {
+    margin: 0;
+    color: #ffffff;
+    font-size: clamp(25px, 3vw, 34px);
+    font-weight: 800;
+    line-height: 1.2;
+    letter-spacing: -1px;
+}
+
+.dashboard-welcome-name {
+    color: #55aaff;
+}
+
+.dashboard-welcome-description {
+    margin: 12px 0 0;
+    color: #bdcce0;
+    font-size: 13px;
+    line-height: 1.7;
+}
+
+.dashboard-welcome-description strong {
+    color: #ffffff;
+    font-weight: 700;
+}
+
+/* Clock and date */
+
+.dashboard-welcome-clock {
+    flex-shrink: 0;
+    min-width: 210px;
+    padding: 17px 19px;
+    background: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    border-radius: 14px;
+    backdrop-filter: blur(12px);
+}
+
+.dashboard-clock-time {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: #ffffff;
+    font-size: 23px;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.5px;
+    white-space: nowrap;
+}
+
+.dashboard-clock-time svg {
+    color: #55aaff;
+}
+
+.dashboard-clock-date {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+    color: #b8c9dd;
+    font-size: 11px;
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.dashboard-clock-date svg {
+    flex-shrink: 0;
+    color: #f4b942;
+}
+
+/* Footer */
+
+.dashboard-welcome-bottom {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin-top: 24px;
+    padding-top: 13px;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+    color: #8298b4;
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 1.2px;
+}
+
+/* Tablet */
+
+@media (max-width: 768px) {
+    .dashboard-welcome {
+        padding: 24px 22px 16px;
+        border-radius: 16px;
+    }
+
+    .dashboard-welcome-content {
+        align-items: flex-start;
+        flex-direction: column;
+        gap: 20px;
+    }
+
+    .dashboard-welcome-clock {
+        width: 100%;
+        min-width: 0;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+    }
+
+    .dashboard-clock-date {
+        margin-top: 0;
+    }
+
+    .dashboard-welcome-bottom {
+        margin-top: 18px;
+    }
+}
+
+/* Mobile */
+
+@media (max-width: 480px) {
+    .dashboard-welcome {
+        padding: 21px 17px 14px;
+    }
+
+    .dashboard-welcome-message h1 {
+        font-size: 25px;
+    }
+
+    .dashboard-welcome-description {
+        font-size: 12px;
+    }
+
+    .dashboard-welcome-clock {
+        padding: 14px;
+    }
+
+    .dashboard-clock-time {
+        font-size: 19px;
+    }
+
+    .dashboard-clock-date {
+        font-size: 10px;
+    }
+
+    .dashboard-welcome-bottom {
+        align-items: flex-start;
+        flex-direction: column;
+        gap: 7px;
+        font-size: 8px;
+    }
+}
+
+@media (max-width: 360px) {
+    .dashboard-welcome-clock {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+
+    .dashboard-clock-date {
+        margin-top: 2px;
+    }
+
+    .dashboard-welcome-message h1 {
+        font-size: 22px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .dashboard-welcome * {
+        scroll-behavior: auto;
+    }
+}

@@ -1,0 +1,388 @@
+/* =========================================
+   AJX TRADEPRO — LOADING SKELETONS
+   ========================================= */
+
+.ajx-skeleton-pulse {
+    position: relative;
+    overflow: hidden;
+}
+
+.ajx-skeleton-line,
+.ajx-skeleton-pill,
+.ajx-skeleton-icon,
+.ajx-skeleton-button {
+    background: linear-gradient(100deg,
+            #edf1f7 20%,
+            #e4ebf5 40%,
+            #edf1f7 60%);
+    background-size: 200% 100%;
+    animation: ajx-skeleton-shimmer 1.6s ease-in-out infinite;
+}
+
+@keyframes ajx-skeleton-shimmer {
+    0% {
+        background-position: 100% 0;
+    }
+
+    100% {
+        background-position: -100% 0;
+    }
+}
+
+.ajx-skeleton-line {
+    height: 12px;
+    border-radius: 6px;
+}
+
+.ajx-w-16 {
+    width: 4rem;
+}
+
+.ajx-w-20 {
+    width: 5rem;
+}
+
+.ajx-w-24 {
+    width: 6rem;
+}
+
+.ajx-w-28 {
+    width: 7rem;
+}
+
+.ajx-w-32 {
+    width: 8rem;
+}
+
+.ajx-w-48 {
+    width: 12rem;
+}
+
+/* =========================================
+   TABLE SKELETON
+   ========================================= */
+
+.ajx-skeleton-table {
+    width: 100%;
+    background: #ffffff;
+    border: 1px solid #e5eaf2;
+    border-radius: 14px;
+    box-shadow: 0 3px 12px rgba(15, 35, 65, 0.035);
+}
+
+.ajx-skeleton-table-header,
+.ajx-skeleton-table-row {
+    display: grid;
+    grid-template-columns: minmax(130px, 2fr) repeat(3, minmax(70px, 1fr));
+    align-items: center;
+    gap: 24px;
+    padding: 17px 22px;
+}
+
+.ajx-skeleton-table-header {
+    background: #f7f9fc;
+    border-bottom: 1px solid #e9eef5;
+    border-radius: 14px 14px 0 0;
+}
+
+.ajx-skeleton-table-header .ajx-skeleton-line {
+    height: 10px;
+    background-color: #dfe7f2;
+}
+
+.ajx-skeleton-table-row {
+    min-height: 60px;
+    border-bottom: 1px solid #f0f3f8;
+}
+
+.ajx-skeleton-table-row:last-of-type {
+    border-bottom: 0;
+}
+
+.ajx-skeleton-pill {
+    width: 76px;
+    height: 23px;
+    border-radius: 20px;
+}
+
+/* =========================================
+   PAGE HEADER SKELETON
+   ========================================= */
+
+.ajx-skeleton-page-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+    width: 100%;
+    min-height: 66px;
+}
+
+.ajx-skeleton-page-title-group {
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    flex: 1;
+}
+
+.ajx-skeleton-page-header .ajx-title-line {
+    width: 190px;
+    height: 25px;
+    border-radius: 7px;
+}
+
+.ajx-skeleton-page-header .ajx-subtitle-line {
+    width: min(310px, 75%);
+    height: 11px;
+}
+
+.ajx-skeleton-button {
+    width: 125px;
+    height: 40px;
+    border-radius: 9px;
+}
+
+/* =========================================
+   KPI CARDS SKELETON
+   ========================================= */
+
+.ajx-skeleton-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 18px;
+    width: 100%;
+}
+
+.ajx-skeleton-kpi-card {
+    min-width: 0;
+    min-height: 145px;
+    padding: 21px;
+    background: #ffffff;
+    border: 1px solid #e5eaf2;
+    border-radius: 14px;
+    box-shadow: 0 3px 12px rgba(15, 35, 65, 0.035);
+}
+
+.ajx-skeleton-kpi-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.ajx-skeleton-kpi-card .ajx-kpi-label {
+    width: 105px;
+    height: 11px;
+}
+
+.ajx-skeleton-icon {
+    width: 37px;
+    height: 37px;
+    flex: 0 0 37px;
+    border-radius: 11px;
+}
+
+.ajx-skeleton-kpi-card .ajx-kpi-value {
+    width: min(155px, 85%);
+    height: 27px;
+    margin-top: 17px;
+    border-radius: 7px;
+}
+
+.ajx-skeleton-kpi-card .ajx-kpi-caption {
+    width: 85px;
+    height: 9px;
+    margin-top: 12px;
+}
+
+.ajx-kpi-count-1 {
+    grid-template-columns: repeat(1, minmax(0, 1fr));
+}
+
+.ajx-kpi-count-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.ajx-kpi-count-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.ajx-kpi-count-4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.ajx-kpi-count-5 {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.ajx-kpi-count-6 {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+/* =========================================
+   GENERAL CARD SKELETON
+   ========================================= */
+
+.ajx-skeleton-card {
+    width: 100%;
+    min-width: 0;
+    padding: 22px;
+    background: #ffffff;
+    border: 1px solid #e5eaf2;
+    border-radius: 14px;
+    box-shadow: 0 3px 12px rgba(15, 35, 65, 0.035);
+}
+
+.ajx-skeleton-card-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 15px;
+}
+
+.ajx-skeleton-card .ajx-card-title {
+    width: 145px;
+    height: 16px;
+}
+
+.ajx-skeleton-card .ajx-card-action {
+    width: 52px;
+    height: 11px;
+}
+
+.ajx-skeleton-card-content {
+    display: flex;
+    flex-direction: column;
+    gap: 13px;
+    margin-top: 28px;
+}
+
+.ajx-skeleton-card .ajx-card-content-line {
+    width: 100%;
+    height: 11px;
+}
+
+.ajx-skeleton-card .ajx-card-content-line.short {
+    width: 65%;
+}
+
+.ajx-skeleton-card .ajx-card-content-line.medium {
+    width: 82%;
+}
+
+/* =========================================
+   SCREEN READER SUPPORT
+   ========================================= */
+
+.ajx-skeleton-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+/* =========================================
+   TABLET
+   ========================================= */
+
+@media (max-width: 1000px) {
+
+    .ajx-kpi-count-5,
+    .ajx-kpi-count-6 {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .ajx-kpi-count-4 {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+/* =========================================
+   MOBILE
+   ========================================= */
+
+@media (max-width: 650px) {
+
+    .ajx-skeleton-kpi-grid,
+    .ajx-kpi-count-2,
+    .ajx-kpi-count-3,
+    .ajx-kpi-count-4,
+    .ajx-kpi-count-5,
+    .ajx-kpi-count-6 {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 11px;
+    }
+
+    .ajx-skeleton-kpi-card {
+        min-height: 125px;
+        padding: 15px;
+    }
+
+    .ajx-skeleton-kpi-card .ajx-kpi-value {
+        height: 23px;
+    }
+
+    .ajx-skeleton-table-header,
+    .ajx-skeleton-table-row {
+        grid-template-columns: minmax(110px, 1.5fr) repeat(2, minmax(55px, 1fr));
+        gap: 12px;
+        padding-right: 13px;
+        padding-left: 13px;
+    }
+
+    .ajx-skeleton-table-header> :last-child,
+    .ajx-skeleton-table-row> :last-child {
+        display: none;
+    }
+
+    .ajx-skeleton-page-header {
+        align-items: flex-start;
+    }
+
+    .ajx-skeleton-page-header .ajx-title-line {
+        width: 145px;
+        height: 21px;
+    }
+
+    .ajx-skeleton-button {
+        width: 95px;
+        height: 36px;
+    }
+
+    .ajx-skeleton-card {
+        padding: 17px;
+    }
+}
+
+@media (max-width: 360px) {
+
+    .ajx-skeleton-kpi-grid,
+    .ajx-kpi-count-2,
+    .ajx-kpi-count-3,
+    .ajx-kpi-count-4,
+    .ajx-kpi-count-5,
+    .ajx-kpi-count-6 {
+        grid-template-columns: 1fr;
+    }
+
+    .ajx-skeleton-table-header,
+    .ajx-skeleton-table-row {
+        gap: 8px;
+        padding-right: 9px;
+        padding-left: 9px;
+    }
+}
+
+/* Reduced motion */
+@media (prefers-reduced-motion: reduce) {
+
+    .ajx-skeleton-pulse *,
+    .ajx-skeleton-pulse {
+        animation: none !important;
+    }
+}

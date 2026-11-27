@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api import deps
+from app.models.audit_log import AuditAction
 from app.models.branch import Branch
 from app.models.enums import PurchaseStatus, Role
 from app.models.product import Product
@@ -18,6 +19,7 @@ from app.schemas.purchase import (
     PurchaseCreate,
     PurchaseResponse,
 )
+from app.services.audit import log_audit
 from app.services.costing import CostingService
 from app.services.stock import StockService
 
@@ -90,6 +92,16 @@ def create_purchase(
 
     db_purchase.subtotal = subtotal
     db_purchase.total_amount = subtotal
+
+    log_audit(
+        db,
+        action=AuditAction.CREATE,
+        organization_id=current_user.organization_id,
+        actor_user_id=current_user.id,
+        entity_type="Purchase",
+        entity_id=str(db_purchase.id),
+        description=f"Purchase {db_purchase.purchase_number or db_purchase.id} from supplier — KES {db_purchase.total_amount}",
+    )
 
     db.commit()
     db.refresh(db_purchase)

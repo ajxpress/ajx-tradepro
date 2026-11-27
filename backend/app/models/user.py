@@ -1,7 +1,7 @@
 from typing import Optional
 from uuid import UUID
 
-from sqlalchemy import Boolean, Enum as SAEnum, ForeignKey, String
+from sqlalchemy import Boolean, Enum as SAEnum, ForeignKey, String, Integer
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -19,6 +19,9 @@ class User(Base, TenantMixin):
     role: Mapped[Role] = mapped_column(SAEnum(Role, name="role_enum"), nullable=False, default=Role.CASHIER)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     is_platform_admin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    
+    # Forces the user to change password on next login (e.g., after a PIN reset)
+    requires_password_change: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     # Optional branch scoping. Null = organization-wide (OWNER/MANAGER/ACCOUNTANT)
     branch_id: Mapped[Optional[UUID]] = mapped_column(
@@ -26,3 +29,5 @@ class User(Base, TenantMixin):
     )
 
     organization = relationship("Organization", back_populates="users")
+    # Incremented on password change to invalidate all existing JWTs
+    token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")

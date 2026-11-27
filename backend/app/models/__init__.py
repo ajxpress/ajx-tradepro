@@ -59,6 +59,17 @@ from app.models.expense import Expense  # noqa: F401
 from app.models.daily_session import DailySession  # noqa: F401
 from app.models.mpesa_transaction import MpesaTransaction  # noqa: F401
 
+# ---- Stage C: Payroll & Staff ----
+from app.models.payroll import Employee, EmployeeSalaryRate, Attendance, PayrollRun, PayrollItem
+from app.models.permissions import UserPermission, OrganizationRolePermission
+
+from app.models.impersonation import ImpersonationSession
+from app.models.subscription import (
+    SubscriptionPlan, Subscription, SubscriptionPayment,
+    SubscriptionSettings, PlatformSettings,
+)
+
+
 __all__ = [
     # Phase 1A
     "Base",
@@ -117,4 +128,21 @@ __all__ = [
     "Expense",
     "DailySession",
     "MpesaTransaction",
+    # Stage C
+    "Employee",
+    "Attendance",
+    "PayrollRun",
+    "PayrollItem",
+    "EmployeeSalaryRate",
+    # Stage D
+    "UserPermission",
+    "OrganizationRolePermission",
+    "ImpersonationSession",
+    # Stage E
+    "SubscriptionPlan",
+    "Subscription",
+    "SubscriptionPayment",
+    "SubscriptionSettings",
+    "PlatformSettings",
+
 ]

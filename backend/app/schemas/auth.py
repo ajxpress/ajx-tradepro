@@ -37,3 +37,16 @@ class TokenPair(BaseModel):
     access_token: str
     refresh_token: str
     token_type: str = "bearer"
+
+
+# ---- New: Forced Password Reset ----
+
+
+class ChangePasswordRequest(BaseModel):
+    """Used for both forced password resets and self-service password changes."""
+
+    current_password: Optional[str] = Field(
+        default=None,
+        description="Required when changing your own password (must match current). Omit when forced to reset.",
+    )
+    new_password: str = Field(..., min_length=8)

@@ -14,6 +14,7 @@ def log_audit(
     actor_user_id: Optional[UUID] = None,
     entity_type: Optional[str] = None,
     entity_id: Optional[str] = None,
+    description: Optional[str] = None,   # <-- NEW
     reason: Optional[str] = None,
     before: Optional[dict[str, Any]] = None,
     after: Optional[dict[str, Any]] = None,
@@ -26,6 +27,7 @@ def log_audit(
         action=action,
         entity_type=entity_type,
         entity_id=entity_id,
+        description=description,   # <-- NEW
         reason=reason,
         before=before,
         after=after,

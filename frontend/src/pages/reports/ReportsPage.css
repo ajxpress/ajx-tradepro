@@ -1,0 +1,186 @@
+/* ReportsPage.css */
+
+.reports-container {
+    padding: 1.5rem;
+    max-width: 1400px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+}
+
+.reports-header h1 {
+    font-size: 1.5rem;
+    font-weight: 700;
+    color: #0f172a;
+    margin: 0 0 0.25rem 0;
+}
+
+.reports-header p {
+    color: #64748b;
+    font-size: 0.875rem;
+    margin: 0;
+}
+
+/* KPI Row */
+.kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 1rem;
+}
+
+.kpi-card {
+    background: white;
+    padding: 1.5rem;
+    border-radius: 12px;
+    border: 1px solid #e2e8f0;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.kpi-content p.kpi-title {
+    margin: 0;
+    font-size: 0.85rem;
+    font-weight: 500;
+    color: #64748b;
+}
+
+.kpi-content p.kpi-value {
+    margin: 0.5rem 0 0 0;
+    font-size: 1.35rem;
+    font-weight: 700;
+    color: #0f172a;
+}
+
+.kpi-icon-wrapper {
+    height: 3rem;
+    width: 3rem;
+    border-radius: 9999px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+/* Colors for KPI Icons */
+.kpi-blue {
+    background: #eff6ff;
+    color: #2563eb;
+}
+
+.kpi-green {
+    background: #f0fdf4;
+    color: #16a34a;
+}
+
+.kpi-orange {
+    background: #fff7ed;
+    color: #ea580c;
+}
+
+.kpi-purple {
+    background: #faf5ff;
+    color: #9333ea;
+}
+
+/* Charts Grid */
+.charts-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 1.5rem;
+}
+
+@media (min-width: 1024px) {
+    .charts-grid {
+        grid-template-columns: 1fr 1fr;
+    }
+}
+
+.chart-panel {
+    background: white;
+    padding: 1.5rem;
+    border-radius: 12px;
+    border: 1px solid #e2e8f0;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+}
+
+.chart-panel h3 {
+    margin: 0 0 1.5rem 0;
+    font-size: 1rem;
+    font-weight: 600;
+    color: #0f172a;
+}
+
+.chart-container {
+    height: 16rem;
+    width: 100%;
+}
+
+/* Payables Table */
+.payables-panel {
+    background: white;
+    border-radius: 12px;
+    border: 1px solid #e2e8f0;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+    overflow: hidden;
+}
+
+.payables-header {
+    padding: 1rem 1.5rem;
+    border-bottom: 1px solid #e2e8f0;
+    background: #f8fafc;
+}
+
+.payables-header h3 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 600;
+    color: #0f172a;
+}
+
+.payables-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+}
+
+.payables-item {
+    padding: 1rem 1.5rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-bottom: 1px solid #f1f5f9;
+    transition: background 0.2s;
+}
+
+.payables-item:hover {
+    background: #f8fafc;
+}
+
+.payables-item:last-child {
+    border-bottom: none;
+}
+
+.payables-name {
+    font-weight: 500;
+    color: #0f172a;
+}
+
+.payables-amount {
+    font-weight: 600;
+    color: #dc2626;
+}
+
+.payables-empty {
+    padding: 1.5rem;
+    text-align: center;
+    color: #64748b;
+    font-size: 0.875rem;
+}
+
+.loading-state {
+    text-align: center;
+    padding: 5rem 0;
+    color: #64748b;
+}

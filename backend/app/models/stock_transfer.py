@@ -6,6 +6,7 @@ Lifecycle:
   IN_TRANSIT  -> StockService.record_transfer dispatches: OUT at source
   RECEIVED    -> StockService.record_transfer receives: IN at dest
   CANCELLED   -> if never dispatched, no ledger effect
+                 if rejected after dispatch, compensating TRANSFER_IN at source
 """
 from __future__ import annotations
 
@@ -68,6 +69,19 @@ class StockTransfer(Base, TenantMixin):
     received_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+
+    # Cancellation (for PENDING transfers cancelled before dispatch, or
+    # IN_TRANSIT transfers rejected by the receiver after dispatch)
+    cancelled_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    cancelled_by_user_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    rejection_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     # Relationships
@@ -88,6 +102,9 @@ class StockTransfer(Base, TenantMixin):
     )
     received_by: Mapped[Optional["User"]] = relationship(
         "User", foreign_keys=[received_by_user_id]
+    )
+    cancelled_by: Mapped[Optional["User"]] = relationship(
+        "User", foreign_keys=[cancelled_by_user_id]
     )
 
 

@@ -8,7 +8,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from app.api import deps
-from app.models.enums import MovementType, OrderStatus, Role
+from app.models.enums import MovementType, OrderStatus, Role, PaymentMethod, PaymentStatus
 from app.models.inventory_movement import InventoryMovement
 from app.models.order import Order, SaleItem
 from app.models.product import Product
@@ -18,9 +18,12 @@ from app.models.wastage import WastageLog
 from app.models.repair import Repair
 from app.models.supplier import Supplier
 from app.models.purchase import Purchase
-from app.models.expense import Expense # <-- ADDED
+from app.models.expense import Expense
+from app.models.payment import Payment, PaymentAllocation
 from app.schemas.reports import (
+    DailyFinancialSummary,
     LowStockRow,
+    PaymentMethodSummary,
     ProfitAndLossResponse,
     ProfitPerProductRow,
     ProfitPerTierRow,
@@ -47,6 +50,20 @@ def _check_reports_access(user: User):
         raise HTTPException(status_code=403, detail="Not enough permissions")
 
 
+def _resolve_branch_scope(user: User, requested_branch_id: Optional[UUID]) -> Optional[UUID]:
+    """
+    Determines which branch_id to filter by.
+    - Owners can see the whole org (None) or a specific branch.
+    - Managers/Accountants are locked to their active branch.
+    """
+    if user.role == Role.OWNER:
+        # If the owner passes a specific branch, use it. Otherwise, return None (all branches).
+        return requested_branch_id
+    else:
+        # Non-owners are strictly locked to their active branch.
+        return user.branch_id
+
+
 # -----------------------------------------------------------------------------
 # Sales Reports
 # -----------------------------------------------------------------------------
@@ -60,14 +77,15 @@ def sales_summary(
     branch_id: Optional[UUID] = None,
 ) -> SalesSummary:
     _check_reports_access(current_user)
+    target_branch_id = _resolve_branch_scope(current_user, branch_id)
 
     filters = [
         Order.organization_id == current_user.organization_id,
         Order.status.in_([OrderStatus.PAID, OrderStatus.PARTIALLY_PAID]),
         *_timestamp_range(Order.payment_confirmed_at, from_date, to_date),
     ]
-    if branch_id:
-        filters.append(Order.branch_id == branch_id)
+    if target_branch_id:
+        filters.append(Order.branch_id == target_branch_id)
 
     row = db.execute(
         select(
@@ -103,8 +121,10 @@ def sales_by_tier(
     current_user: User = Depends(deps.get_current_user),
     from_date: date = Query(...),
     to_date: date = Query(...),
+    branch_id: Optional[UUID] = None,
 ) -> List[SalesByTierRow]:
     _check_reports_access(current_user)
+    target_branch_id = _resolve_branch_scope(current_user, branch_id)
 
     stmt = (
         select(
@@ -123,6 +143,10 @@ def sales_by_tier(
         .group_by(SaleItem.tier_name_snapshot)
         .order_by(func.sum(SaleItem.line_total).desc())
     )
+    
+    if target_branch_id:
+        stmt = stmt.where(Order.branch_id == target_branch_id)
+
     rows = db.execute(stmt).all()
     return [
         SalesByTierRow(
@@ -143,8 +167,10 @@ def profit_per_product(
     current_user: User = Depends(deps.get_current_user),
     from_date: date = Query(...),
     to_date: date = Query(...),
+    branch_id: Optional[UUID] = None,
 ) -> List[ProfitPerProductRow]:
     _check_reports_access(current_user)
+    target_branch_id = _resolve_branch_scope(current_user, branch_id)
 
     stmt = (
         select(
@@ -165,6 +191,10 @@ def profit_per_product(
         .group_by(SaleItem.product_id, Product.name)
         .order_by(func.sum(SaleItem.line_profit).desc())
     )
+
+    if target_branch_id:
+        stmt = stmt.where(Order.branch_id == target_branch_id)
+
     rows = db.execute(stmt).all()
 
     result = []
@@ -193,8 +223,10 @@ def profit_per_tier(
     current_user: User = Depends(deps.get_current_user),
     from_date: date = Query(...),
     to_date: date = Query(...),
+    branch_id: Optional[UUID] = None,
 ) -> List[ProfitPerTierRow]:
     _check_reports_access(current_user)
+    target_branch_id = _resolve_branch_scope(current_user, branch_id)
 
     stmt = (
         select(
@@ -213,6 +245,10 @@ def profit_per_tier(
         .group_by(SaleItem.tier_name_snapshot)
         .order_by(func.sum(SaleItem.line_profit).desc())
     )
+
+    if target_branch_id:
+        stmt = stmt.where(Order.branch_id == target_branch_id)
+
     rows = db.execute(stmt).all()
 
     result = []
@@ -241,9 +277,13 @@ def low_stock(
     *,
     db: Session = Depends(deps.get_db),
     current_user: User = Depends(deps.get_current_user),
+    branch_id: Optional[UUID] = None,
 ) -> List[LowStockRow]:
     _check_reports_access(current_user)
+    target_branch_id = _resolve_branch_scope(current_user, branch_id)
 
+    # Note: If Product gets a branch_id in the future, add it to this filter.
+    # Currently, products are organization-wide.
     stmt = (
         select(Product)
         .where(
@@ -253,6 +293,7 @@ def low_stock(
         )
         .order_by(Product.stock_quantity_base_units.asc())
     )
+    
     products = db.execute(stmt).scalars().all()
     return [
         LowStockRow(
@@ -273,8 +314,10 @@ def stock_aging(
     db: Session = Depends(deps.get_db),
     current_user: User = Depends(deps.get_current_user),
     min_days: int = 60,
+    branch_id: Optional[UUID] = None,
 ) -> List[StockAgingRow]:
     _check_reports_access(current_user)
+    target_branch_id = _resolve_branch_scope(current_user, branch_id)
 
     last_sale_subq = (
         select(
@@ -304,6 +347,37 @@ def stock_aging(
             Product.stock_quantity_base_units > 0,
         )
     )
+
+    if target_branch_id:
+        last_sale_subq = (
+            select(
+                InventoryMovement.product_id,
+                func.max(InventoryMovement.created_at).label("last_sold_at"),
+            )
+            .where(
+                InventoryMovement.organization_id == current_user.organization_id,
+                InventoryMovement.movement_type == MovementType.SALE,
+                InventoryMovement.branch_id == target_branch_id,
+            )
+            .group_by(InventoryMovement.product_id)
+            .subquery()
+        )
+        stmt = (
+            select(
+                Product.id,
+                Product.name,
+                Product.sku,
+                Product.stock_quantity_base_units,
+                last_sale_subq.c.last_sold_at,
+            )
+            .outerjoin(last_sale_subq, last_sale_subq.c.product_id == Product.id)
+            .where(
+                Product.organization_id == current_user.organization_id,
+                Product.is_active == True,
+                Product.stock_quantity_base_units > 0,
+            )
+        )
+
     rows = db.execute(stmt).all()
 
     result = []
@@ -339,25 +413,35 @@ def returns_rate(
     current_user: User = Depends(deps.get_current_user),
     from_date: date = Query(...),
     to_date: date = Query(...),
+    branch_id: Optional[UUID] = None,
 ) -> ReturnsRateRow:
     _check_reports_access(current_user)
+    target_branch_id = _resolve_branch_scope(current_user, branch_id)
+
+    sales_filters = [
+        Order.organization_id == current_user.organization_id,
+        Order.status.in_([OrderStatus.PAID, OrderStatus.PARTIALLY_PAID]),
+        *_timestamp_range(Order.payment_confirmed_at, from_date, to_date),
+    ]
+    if target_branch_id:
+        sales_filters.append(Order.branch_id == target_branch_id)
 
     sales = Decimal(
         db.execute(
-            select(func.coalesce(func.sum(Order.subtotal - Order.discount_total), 0)).where(
-                Order.organization_id == current_user.organization_id,
-                Order.status.in_([OrderStatus.PAID, OrderStatus.PARTIALLY_PAID]),
-                *_timestamp_range(Order.payment_confirmed_at, from_date, to_date),
-            )
+            select(func.coalesce(func.sum(Order.subtotal - Order.discount_total), 0)).where(and_(*sales_filters))
         ).scalar() or 0
     )
 
+    return_filters = [
+        Return.organization_id == current_user.organization_id,
+        *_timestamp_range(Return.created_at, from_date, to_date),
+    ]
+    if target_branch_id:
+        return_filters.append(Return.branch_id == target_branch_id)
+
     returns = Decimal(
         db.execute(
-            select(func.coalesce(func.sum(Return.refund_amount), 0)).where(
-                Return.organization_id == current_user.organization_id,
-                *_timestamp_range(Return.created_at, from_date, to_date),
-            )
+            select(func.coalesce(func.sum(Return.refund_amount), 0)).where(and_(*return_filters))
         ).scalar() or 0
     )
 
@@ -379,8 +463,10 @@ def wastage_by_reason(
     current_user: User = Depends(deps.get_current_user),
     from_date: date = Query(...),
     to_date: date = Query(...),
+    branch_id: Optional[UUID] = None,
 ) -> List[WastageByReasonRow]:
     _check_reports_access(current_user)
+    target_branch_id = _resolve_branch_scope(current_user, branch_id)
 
     stmt = (
         select(
@@ -395,6 +481,10 @@ def wastage_by_reason(
         .group_by(WastageLog.reason_category)
         .order_by(func.sum(WastageLog.financial_loss).desc())
     )
+
+    if target_branch_id:
+        stmt = stmt.where(WastageLog.branch_id == target_branch_id)
+
     rows = db.execute(stmt).all()
 
     return [
@@ -417,22 +507,25 @@ def profit_and_loss(
     current_user: User = Depends(deps.get_current_user),
     from_date: date = Query(...),
     to_date: date = Query(...),
+    branch_id: Optional[UUID] = None,
 ) -> ProfitAndLossResponse:
-    """
-    THE master report. Revenue, COGS, gross profit, expenses, net profit.
-    """
     _check_reports_access(current_user)
+    target_branch_id = _resolve_branch_scope(current_user, branch_id)
 
     # 1. Revenue + COGS from Orders
+    order_filters = [
+        Order.organization_id == current_user.organization_id,
+        Order.status.in_([OrderStatus.PAID, OrderStatus.PARTIALLY_PAID]),
+        *_timestamp_range(Order.payment_confirmed_at, from_date, to_date),
+    ]
+    if target_branch_id:
+        order_filters.append(Order.branch_id == target_branch_id)
+
     order_totals = db.execute(
         select(
             func.coalesce(func.sum(Order.subtotal - Order.discount_total), 0).label("revenue"),
             func.coalesce(func.sum(Order.total_cogs), 0).label("cogs"),
-        ).where(
-            Order.organization_id == current_user.organization_id,
-            Order.status.in_([OrderStatus.PAID, OrderStatus.PARTIALLY_PAID]),
-            *_timestamp_range(Order.payment_confirmed_at, from_date, to_date),
-        )
+        ).where(and_(*order_filters))
     ).one()
 
     revenue = Decimal(order_totals.revenue or 0)
@@ -441,38 +534,50 @@ def profit_and_loss(
     gross_margin = ((gross_profit / revenue) * 100) if revenue > 0 else Decimal("0")
 
     # 2. Wastage loss
+    wastage_filters = [
+        WastageLog.organization_id == current_user.organization_id,
+        *_timestamp_range(WastageLog.created_at, from_date, to_date),
+    ]
+    if target_branch_id:
+        wastage_filters.append(WastageLog.branch_id == target_branch_id)
+
     wastage_loss = Decimal(
         db.execute(
-            select(func.coalesce(func.sum(WastageLog.financial_loss), 0)).where(
-                WastageLog.organization_id == current_user.organization_id,
-                *_timestamp_range(WastageLog.created_at, from_date, to_date),
-            )
+            select(func.coalesce(func.sum(WastageLog.financial_loss), 0)).where(and_(*wastage_filters))
         ).scalar() or 0
     )
 
     # 3. Repair costs (parts consumed) and revenue (labor)
+    repair_filters = [
+        Repair.organization_id == current_user.organization_id,
+        Repair.is_under_warranty == False,
+        *_timestamp_range(Repair.received_at, from_date, to_date),
+    ]
+    if target_branch_id:
+        repair_filters.append(Repair.branch_id == target_branch_id)
+
     repair_row = db.execute(
         select(
             func.coalesce(func.sum(Repair.parts_cost), 0).label("parts"),
             func.coalesce(func.sum(Repair.labor_cost), 0).label("labor"),
-        ).where(
-            Repair.organization_id == current_user.organization_id,
-            Repair.is_under_warranty == False,
-            *_timestamp_range(Repair.received_at, from_date, to_date),
-        )
+        ).where(and_(*repair_filters))
     ).one()
 
     repair_parts = Decimal(repair_row.parts or 0)
     repair_labor = Decimal(repair_row.labor or 0)
 
-    # 4. Operating expenses (NEW)
+    # 4. Operating expenses
+    expense_filters = [
+        Expense.organization_id == current_user.organization_id,
+        Expense.expense_date >= from_date,
+        Expense.expense_date <= to_date,
+    ]
+    if target_branch_id:
+        expense_filters.append(Expense.branch_id == target_branch_id)
+
     operating_expenses = Decimal(
         db.execute(
-            select(func.coalesce(func.sum(Expense.amount), 0)).where(
-                Expense.organization_id == current_user.organization_id,
-                Expense.expense_date >= from_date,
-                Expense.expense_date <= to_date,
-            )
+            select(func.coalesce(func.sum(Expense.amount), 0)).where(and_(*expense_filters))
         ).scalar() or 0
     )
 
@@ -493,7 +598,7 @@ def profit_and_loss(
         wastage_loss=wastage_loss,
         repair_parts_cost=repair_parts,
         repair_labor_revenue=repair_labor,
-        operating_expenses=operating_expenses, # <-- ADDED
+        operating_expenses=operating_expenses,
         net_expenses=net_expenses,
         net_profit=net_profit,
         net_margin_pct=net_margin.quantize(Decimal("0.01")),
@@ -507,17 +612,22 @@ def repair_pnl(
     current_user: User = Depends(deps.get_current_user),
     from_date: date = Query(...),
     to_date: date = Query(...),
+    branch_id: Optional[UUID] = None,
 ) -> List[RepairPnLRow]:
-    """Profit/loss per repair — shows which repairs make money vs lose money."""
     _check_reports_access(current_user)
+    target_branch_id = _resolve_branch_scope(current_user, branch_id)
+
+    filters = [
+        Repair.organization_id == current_user.organization_id,
+        *_timestamp_range(Repair.received_at, from_date, to_date),
+    ]
+    if target_branch_id:
+        filters.append(Repair.branch_id == target_branch_id)
 
     stmt = (
         select(Repair, Product.name.label("product_name"))
         .join(Product, Product.id == Repair.product_id)
-        .where(
-            Repair.organization_id == current_user.organization_id,
-            *_timestamp_range(Repair.received_at, from_date, to_date),
-        )
+        .where(and_(*filters))
         .order_by(Repair.received_at.desc())
     )
     rows = db.execute(stmt).all()
@@ -550,12 +660,20 @@ def supplier_payables(
     *,
     db: Session = Depends(deps.get_db),
     current_user: User = Depends(deps.get_current_user),
+    branch_id: Optional[UUID] = None,
 ) -> List[SupplierPayableRow]:
-    """
-    Outstanding balance owed to each supplier.
-    balance_due = total RECEIVED purchases - total amount_paid
-    """
     _check_reports_access(current_user)
+    target_branch_id = _resolve_branch_scope(current_user, branch_id)
+
+    filters = [Supplier.organization_id == current_user.organization_id]
+    purchase_filters = [
+        Purchase.supplier_id == Supplier.id,
+        Purchase.status == "RECEIVED",
+    ]
+    
+    if target_branch_id:
+        # Assuming purchases belong to a branch
+        purchase_filters.append(Purchase.branch_id == target_branch_id)
 
     stmt = (
         select(
@@ -564,14 +682,8 @@ def supplier_payables(
             func.coalesce(func.sum(Purchase.total_amount), 0).label("total_purchases"),
             func.coalesce(func.sum(Purchase.amount_paid), 0).label("total_paid"),
         )
-        .outerjoin(
-            Purchase,
-            and_(
-                Purchase.supplier_id == Supplier.id,
-                Purchase.status == "RECEIVED",
-            ),
-        )
-        .where(Supplier.organization_id == current_user.organization_id)
+        .outerjoin(Purchase, and_(*purchase_filters))
+        .where(and_(*filters))
         .group_by(Supplier.id, Supplier.name)
         .order_by(Supplier.name)
     )
@@ -591,3 +703,136 @@ def supplier_payables(
             )
         )
     return result
+
+
+# -----------------------------------------------------------------------------
+# Stage B: Daily Financial Intelligence
+# -----------------------------------------------------------------------------
+@router.get("/daily-summary", response_model=DailyFinancialSummary)
+def daily_financial_summary(
+    *,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_user),
+    target_date: date = Query(...),
+    branch_id: Optional[UUID] = None,
+) -> DailyFinancialSummary:
+    _check_reports_access(current_user)
+    target_branch_id = _resolve_branch_scope(current_user, branch_id)
+
+    start_of_day = datetime.combine(target_date, time.min, tzinfo=timezone.utc)
+    end_of_day = datetime.combine(target_date, time.max, tzinfo=timezone.utc)
+
+    # 1. Sales & Profit (from Orders)
+    order_filters = [
+        Order.organization_id == current_user.organization_id,
+        Order.status.in_([OrderStatus.PAID, OrderStatus.PARTIALLY_PAID]),
+        Order.payment_confirmed_at >= start_of_day,
+        Order.payment_confirmed_at <= end_of_day,
+    ]
+    if target_branch_id:
+        order_filters.append(Order.branch_id == target_branch_id)
+
+    sales_row = db.execute(
+        select(
+            func.coalesce(func.sum(Order.subtotal - Order.discount_total), 0).label("revenue"),
+            func.coalesce(func.sum(Order.gross_profit), 0).label("profit"),
+            func.coalesce(func.sum(Order.discount_total), 0).label("discounts"),
+        ).where(and_(*order_filters))
+    ).one()
+
+    total_revenue = Decimal(sales_row.revenue or 0)
+    gross_profit = Decimal(sales_row.profit or 0)
+    total_discounts = Decimal(sales_row.discounts or 0)
+
+    # 2. Payment Breakdown (Cash, M-Pesa, Credit)
+    payment_filters = [
+        Payment.organization_id == current_user.organization_id,
+        Payment.status == PaymentStatus.CONFIRMED,
+        Payment.confirmed_at >= start_of_day,
+        Payment.confirmed_at <= end_of_day,
+    ]
+    if target_branch_id:
+        payment_filters.append(Payment.branch_id == target_branch_id)
+
+    payments_stmt = (
+        select(
+            Payment.method,
+            func.coalesce(func.sum(Payment.amount), 0).label("amount"),
+            func.count(Payment.id).label("count")
+        )
+        .where(and_(*payment_filters))
+        .group_by(Payment.method)
+    )
+    payment_rows = db.execute(payments_stmt).all()
+    
+    payment_methods = []
+    cash_collected = Decimal("0")
+    mpesa_collected = Decimal("0")
+    card_collected = Decimal("0")
+    bank_collected = Decimal("0")
+    credit_issued = Decimal("0")
+
+    for row in payment_rows:
+        amt = Decimal(row.amount or 0)
+        method_str = row.method.value if hasattr(row.method, "value") else str(row.method)
+        
+        payment_methods.append(PaymentMethodSummary(method=method_str, amount=amt, count=row.count))
+
+        if row.method == PaymentMethod.CASH:
+            cash_collected += amt
+        elif row.method == PaymentMethod.MPESA:
+            mpesa_collected += amt
+        elif row.method == PaymentMethod.CARD:
+            card_collected += amt
+        elif row.method == PaymentMethod.BANK_TRANSFER:
+            bank_collected += amt
+        elif row.method == PaymentMethod.ON_ACCOUNT:
+            credit_issued += amt
+
+    # 3. Returns (Refunds)
+    return_filters = [
+        Return.organization_id == current_user.organization_id,
+        Return.created_at >= start_of_day,
+        Return.created_at <= end_of_day,
+    ]
+    if target_branch_id:
+        return_filters.append(Return.branch_id == target_branch_id)
+
+    total_returns = Decimal(
+        db.execute(
+            select(func.coalesce(func.sum(Return.refund_amount), 0)).where(and_(*return_filters))
+        ).scalar() or 0
+    )
+
+    # 4. Expenses
+    expense_filters = [
+        Expense.organization_id == current_user.organization_id,
+        Expense.expense_date == target_date,
+    ]
+    if target_branch_id:
+        expense_filters.append(Expense.branch_id == target_branch_id)
+
+    total_expenses = Decimal(
+        db.execute(
+            select(func.coalesce(func.sum(Expense.amount), 0)).where(and_(*expense_filters))
+        ).scalar() or 0
+    )
+
+    # 5. Reconciliation (Expected cash in drawer = Cash received - Cash refunds)
+    expected_cash = cash_collected - total_returns
+
+    return DailyFinancialSummary(
+        date=target_date,
+        total_revenue=total_revenue,
+        gross_profit=gross_profit,
+        cash_collected=cash_collected,
+        mpesa_collected=mpesa_collected,
+        card_collected=card_collected,
+        bank_collected=bank_collected,
+        credit_issued=credit_issued,
+        total_discounts=total_discounts,
+        total_returns=total_returns,
+        total_expenses=total_expenses,
+        expected_cash_in_drawer=expected_cash,
+        payment_methods=payment_methods,
+    )

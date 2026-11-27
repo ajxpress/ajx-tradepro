@@ -1,541 +1,765 @@
-/* ============================================================
+/* =========================================
    AJX TRADEPRO — CHECKOUT MODAL
-   ============================================================ */
+   Responsive external stylesheet
+========================================= */
 
 .ajx-checkout-overlay {
     position: fixed;
     inset: 0;
-    background: rgba(15, 23, 42, 0.55);
-    z-index: 100;
+    z-index: 1000;
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 1rem;
-    backdrop-filter: blur(3px);
+    padding: 20px;
+    background: rgba(7, 20, 38, 0.68);
+    backdrop-filter: blur(5px);
+    overflow-y: auto;
 }
 
 .ajx-checkout {
-    background: #ffffff;
-    border-radius: 16px;
-    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
     width: 100%;
-    max-width: 500px;
-    max-height: 90vh;
+    max-width: 620px;
+    max-height: calc(100vh - 40px);
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    background: #fff;
+    border: 1px solid #e2e8f0;
+    border-radius: 18px;
+    box-shadow: 0 24px 70px rgba(7, 20, 38, 0.25);
 }
 
 .ajx-checkout-header {
-    padding: 1.25rem 1.5rem;
-    border-bottom: 1px solid #e2e8f0;
     display: flex;
     align-items: center;
     justify-content: space-between;
+    padding: 20px 24px;
+    background: #071426;
+    color: #fff;
 }
 
 .ajx-checkout-title {
-    font-size: 1.25rem;
-    font-weight: 700;
-    color: #0f172a;
     margin: 0;
-}
-
-.ajx-checkout-close {
-    padding: 0.5rem;
-    border: none;
-    background: none;
-    border-radius: 8px;
-    cursor: pointer;
-    color: #64748b;
-}
-
-.ajx-checkout-close:hover {
-    background: #f1f5f9;
-    color: #0f172a;
-}
-
-.ajx-checkout-body {
-    padding: 1.5rem;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 1.25rem;
-}
-
-/* Total display */
-.ajx-total-display {
-    text-align: center;
-    padding: 1.25rem;
-    background: #f8fafc;
-    border: 1px solid #e2e8f0;
-    border-radius: 12px;
-}
-
-.ajx-total-label {
-    font-size: 0.8125rem;
-    color: #64748b;
-    margin-bottom: 0.25rem;
-}
-
-.ajx-total-value {
-    font-size: 2.25rem;
-    font-weight: 800;
-    color: #0f172a;
+    font-size: 1.25rem;
+    font-weight: 750;
     letter-spacing: -0.02em;
 }
 
-/* Payment method tabs */
-.ajx-method-tabs {
-    display: flex;
-    gap: 0.25rem;
-    padding: 0.25rem;
-    background: #f1f5f9;
-    border-radius: 10px;
+.ajx-checkout-close {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border: 0;
+    border-radius: 9px;
+    color: #fff;
+    background: rgba(255, 255, 255, .1);
+    cursor: pointer;
 }
 
-.ajx-method-tab {
+.ajx-checkout-close:hover {
+    background: rgba(255, 255, 255, .2);
+}
+
+.ajx-checkout-body {
+    padding: 24px;
+    overflow-y: auto;
     flex: 1;
-    padding: 0.625rem 0.5rem;
-    border: none;
-    background: none;
-    border-radius: 8px;
-    font-size: 0.8125rem;
-    font-weight: 600;
+}
+
+.ajx-checkout-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 12px;
+    padding: 18px 24px;
+    border-top: 1px solid #e8edf4;
+    background: #fff;
+}
+
+/* Total */
+
+.ajx-total-display {
+    padding: 20px;
+    margin-bottom: 22px;
+    border: 1px solid #d7e8ff;
+    border-radius: 14px;
+    background: linear-gradient(135deg, #eff6ff, #f8fbff);
+    text-align: center;
+}
+
+.ajx-total-label {
+    margin-bottom: 6px;
     color: #64748b;
-    cursor: pointer;
+    font-size: .85rem;
+    font-weight: 600;
+}
+
+.ajx-total-value {
+    color: #071426;
+    font-size: clamp(1.7rem, 5vw, 2.35rem);
+    font-weight: 800;
+    letter-spacing: -.04em;
+    overflow-wrap: anywhere;
+}
+
+/* Fields */
+
+.ajx-field {
     display: flex;
     flex-direction: column;
+    gap: 7px;
+    margin-bottom: 17px;
+}
+
+.ajx-field label {
+    display: flex;
     align-items: center;
-    gap: 0.25rem;
-    transition: all 0.15s;
-}
-
-.ajx-method-tab:hover:not(.active) {
+    gap: 5px;
     color: #334155;
+    font-size: .84rem;
+    font-weight: 650;
 }
 
-.ajx-method-tab.active {
-    background: #ffffff;
-    color: #2563eb;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+.ajx-field input,
+.ajx-field select,
+.ajx-split-row select,
+.ajx-split-row input {
+    width: 100%;
+    min-width: 0;
+    min-height: 43px;
+    padding: 10px 12px;
+    border: 1px solid #cbd5e1;
+    border-radius: 9px;
+    outline: none;
+    background: #fff;
+    color: #172033;
+    font: inherit;
+    font-size: .9rem;
+    transition: border-color .18s, box-shadow .18s;
 }
 
-.ajx-method-tab svg {
-    width: 18px;
-    height: 18px;
+.ajx-field input:focus,
+.ajx-field select:focus,
+.ajx-split-row select:focus,
+.ajx-split-row input:focus {
+    border-color: #1677ff;
+    box-shadow: 0 0 0 3px rgba(22, 119, 255, .12);
 }
 
-/* Split payment rows */
+.ajx-field input:disabled,
+.ajx-field select:disabled {
+    background: #f1f5f9;
+    cursor: not-allowed;
+}
+
+.ajx-customer-label svg {
+    width: 15px;
+    height: 15px;
+}
+
+.ajx-discount-controls {
+    display: flex;
+    gap: 10px;
+}
+
+.ajx-discount-type {
+    min-width: 150px;
+}
+
+/* Split payments */
+
 .ajx-split-container {
     display: flex;
     flex-direction: column;
-    gap: 0.75rem;
+    gap: 12px;
+    margin-top: 18px;
 }
 
 .ajx-split-row {
-    display: flex;
-    gap: 0.5rem;
+    display: grid;
+    grid-template-columns: minmax(110px, .85fr) minmax(0, 1.4fr) 38px;
     align-items: center;
-    padding: 0.75rem;
-    background: #f8fafc;
-    border: 1px solid #e2e8f0;
-    border-radius: 10px;
+    gap: 9px;
 }
 
-.ajx-split-row-method {
-    min-width: 90px;
-}
-
-.ajx-split-row-method select {
-    width: 100%;
-    padding: 0.5rem;
-    border: 1px solid #cbd5e1;
-    border-radius: 6px;
-    font-size: 0.8125rem;
-    font-weight: 600;
-    background: white;
-    cursor: pointer;
-}
-
+.ajx-split-row-method,
 .ajx-split-row-amount {
-    flex: 1;
-}
-
-.ajx-split-row-amount input {
-    width: 100%;
-    padding: 0.5rem;
-    border: 1px solid #cbd5e1;
-    border-radius: 6px;
-    font-size: 0.9375rem;
-    font-weight: 600;
-    text-align: right;
-}
-
-.ajx-split-row-amount input:focus {
-    border-color: #2563eb;
-    outline: none;
-    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+    min-width: 0;
 }
 
 .ajx-split-row-remove {
-    padding: 0.5rem;
-    border: none;
-    background: none;
-    border-radius: 6px;
-    cursor: pointer;
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 40px;
+    border: 1px solid #fecaca;
+    border-radius: 9px;
+    background: #fff1f2;
     color: #dc2626;
+    cursor: pointer;
 }
 
 .ajx-split-row-remove:hover {
-    background: #fef2f2;
+    background: #fee2e2;
 }
 
 .ajx-split-add {
-    padding: 0.5rem;
-    border: 1px dashed #cbd5e1;
-    background: none;
-    border-radius: 8px;
-    color: #64748b;
-    font-size: 0.8125rem;
-    font-weight: 500;
-    cursor: pointer;
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 0.375rem;
+    gap: 7px;
+    width: 100%;
+    min-height: 42px;
+    padding: 9px 12px;
+    border: 1px dashed #93c5fd;
+    border-radius: 9px;
+    background: #eff6ff;
+    color: #1263cf;
+    font-size: .85rem;
+    font-weight: 650;
+    cursor: pointer;
 }
 
 .ajx-split-add:hover {
-    border-color: #2563eb;
-    color: #2563eb;
-    background: #eff6ff;
+    background: #dbeafe;
 }
 
 .ajx-split-total {
     display: flex;
-    justify-content: space-between;
     align-items: center;
-    padding: 0.75rem;
-    background: #eff6ff;
-    border: 1px solid #bfdbfe;
-    border-radius: 8px;
-    font-size: 0.875rem;
-}
-
-.ajx-split-total.exact {
-    background: #ecfdf5;
-    border-color: #a7f3d0;
-    color: #065f46;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 13px 15px;
+    border: 1px solid;
+    border-radius: 10px;
+    font-size: .85rem;
+    font-weight: 650;
 }
 
 .ajx-split-total.short {
-    background: #fffbeb;
-    border-color: #fde68a;
-    color: #78350f;
+    border-color: #fed7aa;
+    background: #fff7ed;
+    color: #c2410c;
 }
 
-.ajx-split-total.over {
-    background: #fef2f2;
-    border-color: #fecaca;
-    color: #991b1b;
+.ajx-split-total.exact {
+    border-color: #a7f3d0;
+    background: #ecfdf5;
+    color: #047857;
 }
 
 .ajx-split-total-amount {
-    font-size: 1.0625rem;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+
+.ajx-change-due {
+    margin-top: 8px;
+    border-color: #bfdbfe !important;
+    background: #eff6ff !important;
+    color: #1e40af !important;
+}
+
+.ajx-change-label {
     font-weight: 700;
 }
 
-/* Field group */
-.ajx-field {
+.ajx-credit-warning {
+    margin-top: 8px;
+}
+
+/* M-Pesa */
+
+.ajx-mpesa-details {
     display: flex;
     flex-direction: column;
-    gap: 0.375rem;
+    gap: 10px;
+    padding: 14px;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    background: #f8fafc;
 }
 
-.ajx-field label {
-    font-size: 0.8125rem;
-    font-weight: 500;
-    color: #334155;
+.ajx-mpesa-label {
+    font-size: .78rem !important;
+    color: #475569 !important;
 }
 
-.ajx-field input,
-.ajx-field select {
-    width: 100%;
-    padding: 0.75rem;
-    font-size: 0.9375rem;
-    border: 1px solid #cbd5e1;
-    border-radius: 8px;
-    outline: none;
+.ajx-mpesa-input {
+    padding: 9px 11px !important;
 }
 
-.ajx-field input:focus,
-.ajx-field select:focus {
-    border-color: #2563eb;
-    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
-}
-
-.ajx-field input.large {
-    font-size: 1.5rem;
-    font-weight: 700;
-    padding: 0.875rem;
-    text-align: right;
-}
-
-/* M-Pesa waiting panel */
 .ajx-mpesa-waiting {
+    padding: 24px 10px;
     text-align: center;
-    padding: 2rem 1rem;
-    background: #eff6ff;
-    border: 1px solid #bfdbfe;
-    border-radius: 12px;
 }
 
 .ajx-mpesa-waiting-icon {
-    width: 56px;
-    height: 56px;
-    margin: 0 auto 1rem;
+    display: grid;
+    place-items: center;
+    width: 62px;
+    height: 62px;
+    margin: 0 auto 16px;
     border-radius: 50%;
-    background: #2563eb;
-    color: white;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    animation: ajx-pulse 2s ease-in-out infinite;
-}
-
-@keyframes ajx-pulse {
-
-    0%,
-    100% {
-        transform: scale(1);
-        opacity: 1;
-    }
-
-    50% {
-        transform: scale(1.05);
-        opacity: 0.9;
-    }
+    background: #eff6ff;
+    color: #1677ff;
 }
 
 .ajx-mpesa-waiting h3 {
-    font-size: 1.0625rem;
-    font-weight: 600;
-    color: #1e40af;
-    margin: 0 0 0.5rem;
+    margin: 0 0 8px;
+    color: #071426;
+    font-size: 1.2rem;
+    font-weight: 750;
 }
 
 .ajx-mpesa-waiting p {
-    font-size: 0.875rem;
-    color: #475569;
-    margin: 0;
-    line-height: 1.5;
+    color: #64748b;
+    font-size: .9rem;
+    line-height: 1.6;
 }
 
-/* Action buttons */
-.ajx-checkout-actions {
-    padding: 1.25rem 1.5rem;
-    border-top: 1px solid #e2e8f0;
-    display: flex;
-    gap: 0.75rem;
-    background: #f8fafc;
-}
-
-.ajx-btn {
-    flex: 1;
-    padding: 0.875rem;
-    border: none;
-    border-radius: 10px;
-    font-size: 0.9375rem;
-    font-weight: 600;
-    cursor: pointer;
+.ajx-mpesa-status {
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 0.5rem;
-    transition: all 0.15s;
+    gap: 8px;
+    margin-top: 12px;
+    color: #64748b;
+    font-size: .82rem;
+}
+
+.ajx-spinner {
+    display: inline-block;
+    animation: ajx-spin 1s linear infinite;
+}
+
+@keyframes ajx-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+/* Approval */
+
+.ajx-approval-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin: 18px 0;
+    padding: 17px;
+    border: 1px solid #fcd34d;
+    border-radius: 12px;
+    background: #fffbeb;
+}
+
+.ajx-approval-title {
+    color: #92400e;
+    font-weight: 750;
+}
+
+.ajx-approval-description {
+    margin: 0;
+    color: #92400e;
+    font-size: .86rem;
+    line-height: 1.5;
+}
+
+/* Buttons */
+
+.ajx-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 42px;
+    padding: 10px 17px;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    font-size: .88rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background .18s, transform .18s, box-shadow .18s;
+}
+
+.ajx-btn:hover:not(:disabled) {
+    transform: translateY(-1px);
+}
+
+.ajx-btn:disabled {
+    opacity: .55;
+    cursor: not-allowed;
 }
 
 .ajx-btn-primary {
-    background: #2563eb;
-    color: white;
+    background: #1677ff;
+    color: #fff;
 }
 
 .ajx-btn-primary:hover:not(:disabled) {
-    background: #1d4ed8;
-}
-
-.ajx-btn-primary:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
+    background: #0865e5;
 }
 
 .ajx-btn-secondary {
-    background: white;
+    border-color: #cbd5e1;
+    background: #fff;
     color: #334155;
-    border: 1px solid #cbd5e1;
 }
 
-.ajx-btn-secondary:hover {
-    background: #f8fafc;
+.ajx-btn-secondary:hover:not(:disabled) {
+    background: #f1f5f9;
 }
 
 .ajx-btn-success {
-    background: #059669;
-    color: white;
+    background: #087f5b;
+    color: #fff;
 }
 
 .ajx-btn-success:hover:not(:disabled) {
-    background: #047857;
+    background: #066849;
 }
 
-.ajx-btn-success:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
+/* Errors */
+
+.ajx-pos-error {
+    margin-bottom: 15px;
+    padding: 12px 14px;
+    border: 1px solid #fecaca;
+    border-radius: 9px;
+    background: #fef2f2;
+    color: #b91c1c;
+    font-size: .85rem;
+    line-height: 1.5;
 }
 
-/* Receipt view */
+/* Receipt */
+
 .ajx-receipt {
-    background: white;
-    border-radius: 16px;
-    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
     width: 100%;
-    max-width: 380px;
-    overflow: hidden;
+    max-height: calc(100vh - 40px);
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+    border-radius: 12px;
+    background: #fff;
+    color: #172033;
+    box-shadow: 0 24px 70px rgba(7, 20, 38, .25);
+}
+
+.ajx-receipt-thermal {
+    max-width: 80mm;
+}
+
+.ajx-receipt-a4 {
+    max-width: 210mm;
 }
 
 .ajx-receipt-header {
-    padding: 1.5rem;
+    padding: 24px 18px 18px;
+    background: #071426;
+    color: #fff;
     text-align: center;
-    background: #ecfdf5;
-    border-bottom: 1px solid #a7f3d0;
 }
 
 .ajx-receipt-header svg {
-    color: #059669;
-    margin: 0 auto 0.5rem;
-    display: block;
+    margin: 0 auto 9px;
+    color: #22c55e;
 }
 
 .ajx-receipt-header h2 {
-    font-size: 1.125rem;
-    font-weight: 700;
-    color: #065f46;
-    margin: 0;
+    margin: 0 0 5px;
+    font-size: 1.2rem;
+    font-weight: 800;
 }
 
 .ajx-receipt-header p {
-    font-size: 0.8125rem;
-    color: #047857;
-    margin: 0.25rem 0 0;
+    margin: 0;
+    color: #cbd5e1;
+    font-size: .85rem;
 }
 
 .ajx-receipt-body {
-    padding: 1.5rem;
-    font-size: 0.875rem;
+    padding: 20px;
 }
 
 .ajx-receipt-org {
+    padding-bottom: 15px;
+    border-bottom: 1px dashed #cbd5e1;
     text-align: center;
-    padding-bottom: 1rem;
-    border-bottom: 1px dashed #e2e8f0;
 }
 
 .ajx-receipt-org h3 {
-    font-size: 1.0625rem;
-    font-weight: 700;
-    color: #0f172a;
-    margin: 0;
+    margin: 5px 0;
+    color: #071426;
+    font-size: 1.1rem;
+    font-weight: 800;
 }
 
 .ajx-receipt-org p {
-    font-size: 0.75rem;
-    color: #64748b;
-    margin: 0.125rem 0 0;
+    margin: 3px 0;
+    color: #475569;
+    font-size: .85rem;
+}
+
+.ajx-receipt-custom-header {
+    margin-bottom: 8px !important;
+    color: #172033 !important;
+    font-weight: 700;
+}
+
+.ajx-receipt-small {
+    margin-top: 4px !important;
+    font-size: .75rem !important;
 }
 
 .ajx-receipt-meta {
     display: flex;
     justify-content: space-between;
-    padding: 0.75rem 0;
-    border-bottom: 1px dashed #e2e8f0;
-    font-size: 0.75rem;
+    gap: 10px;
+    padding: 12px 0;
+    border-bottom: 1px dashed #cbd5e1;
     color: #64748b;
+    font-size: .75rem;
 }
 
 .ajx-receipt-lines {
-    padding: 1rem 0;
-    border-bottom: 1px dashed #e2e8f0;
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
+    padding: 14px 0;
+    border-bottom: 1px dashed #cbd5e1;
 }
 
 .ajx-receipt-line {
     display: flex;
     justify-content: space-between;
-    font-size: 0.8125rem;
+    gap: 12px;
+    padding: 8px 0;
+    color: #172033;
+    font-size: .82rem;
 }
 
-.ajx-receipt-line span:first-child {
-    color: #475569;
+.ajx-receipt-line>div {
+    min-width: 0;
 }
 
-.ajx-receipt-line span:last-child {
-    font-weight: 500;
-    color: #0f172a;
+.ajx-receipt-line>span {
+    white-space: nowrap;
+    font-weight: 700;
+}
+
+.ajx-receipt-item-meta {
+    margin-top: 3px;
+    color: #64748b;
+    font-size: .72rem;
+    line-height: 1.5;
 }
 
 .ajx-receipt-totals {
-    padding: 1rem 0;
-    border-bottom: 1px dashed #e2e8f0;
-    display: flex;
-    flex-direction: column;
-    gap: 0.375rem;
+    padding: 14px 0;
+    border-bottom: 1px dashed #cbd5e1;
 }
 
-.ajx-receipt-totals-row {
-    display: flex;
-    justify-content: space-between;
-    font-size: 0.8125rem;
-    color: #64748b;
-}
-
-.ajx-receipt-totals-row.grand {
-    font-size: 1.0625rem;
-    font-weight: 700;
-    color: #0f172a;
-    padding-top: 0.5rem;
-    border-top: 1px solid #e2e8f0;
-    margin-top: 0.25rem;
-}
-
-.ajx-receipt-payment {
-    padding-top: 1rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.375rem;
-}
-
+.ajx-receipt-totals-row,
 .ajx-receipt-payment-row {
     display: flex;
     justify-content: space-between;
-    font-size: 0.8125rem;
+    gap: 12px;
+    padding: 5px 0;
+    color: #475569;
+    font-size: .82rem;
+}
+
+.ajx-receipt-totals-row.grand {
+    margin-top: 7px;
+    padding-top: 12px;
+    border-top: 1px solid #cbd5e1;
+    color: #071426;
+    font-size: 1rem;
+    font-weight: 800;
+}
+
+.ajx-receipt-payment {
+    padding: 14px 0;
 }
 
 .ajx-receipt-payment-row.paid {
-    font-weight: 600;
-    color: #0f172a;
+    color: #047857;
+    font-weight: 750;
 }
 
 .ajx-receipt-payment-row.change {
-    color: #64748b;
+    color: #1d4ed8;
+    font-weight: 750;
+}
+
+.ajx-receipt-reference {
+    font-size: .75rem;
+    overflow-wrap: anywhere;
+}
+
+.ajx-receipt-footer {
+    margin-top: 18px;
+    padding-top: 14px;
+    border-top: 1px solid #e2e8f0;
+    color: #475569;
+    text-align: center;
+    font-size: .85rem;
+    font-weight: 600;
 }
 
 .ajx-receipt-actions {
-    padding: 1rem;
-    background: #f8fafc;
-    border-top: 1px solid #e2e8f0;
     display: flex;
-    gap: 0.5rem;
+    justify-content: center;
+    gap: 12px;
+    padding: 16px 20px;
+    border-top: 1px solid #e2e8f0;
+    background: #f8fafc;
+}
+
+/* Responsive */
+
+@media (max-width: 640px) {
+    .ajx-checkout-overlay {
+        align-items: flex-end;
+        padding: 0;
+    }
+
+    .ajx-checkout {
+        max-height: 94dvh;
+        border-radius: 18px 18px 0 0;
+    }
+
+    .ajx-checkout-header {
+        padding: 16px 18px;
+    }
+
+    .ajx-checkout-body {
+        padding: 17px;
+    }
+
+    .ajx-checkout-actions {
+        padding: 13px 17px;
+        padding-bottom: max(13px, env(safe-area-inset-bottom));
+    }
+
+    .ajx-checkout-actions .ajx-btn {
+        flex: 1;
+    }
+
+    .ajx-split-row {
+        grid-template-columns: minmax(95px, .85fr) minmax(0, 1.3fr) 36px;
+        gap: 6px;
+    }
+
+    .ajx-split-row select,
+    .ajx-split-row input {
+        padding: 9px 7px;
+        font-size: .82rem;
+    }
+
+    .ajx-discount-controls {
+        flex-direction: column;
+    }
+
+    .ajx-discount-type {
+        width: 100%;
+    }
+
+    .ajx-split-total {
+        align-items: flex-start;
+        flex-direction: column;
+        gap: 5px;
+    }
+
+    .ajx-split-total-amount {
+        text-align: left;
+    }
+
+    .ajx-receipt {
+        max-height: 94dvh;
+        border-radius: 16px 16px 0 0;
+    }
+
+    .ajx-receipt-actions {
+        position: sticky;
+        bottom: 0;
+    }
+}
+
+@media (max-width: 360px) {
+    .ajx-checkout-body {
+        padding: 13px;
+    }
+
+    .ajx-checkout-actions {
+        gap: 8px;
+        padding-left: 12px;
+        padding-right: 12px;
+    }
+
+    .ajx-btn {
+        padding: 9px 11px;
+        font-size: .8rem;
+    }
+
+    .ajx-split-row {
+        grid-template-columns: minmax(82px, .8fr) minmax(0, 1.2fr) 32px;
+        gap: 5px;
+    }
+
+    .ajx-split-row-remove {
+        width: 32px;
+    }
+}
+
+/* Printing */
+
+@media print {
+    @page {
+        margin: 5mm;
+    }
+
+    body * {
+        visibility: hidden !important;
+    }
+
+    .ajx-checkout-overlay,
+    .ajx-checkout-overlay * {
+        visibility: visible !important;
+    }
+
+    .ajx-checkout-overlay {
+        position: absolute;
+        inset: 0;
+        display: block;
+        padding: 0;
+        overflow: visible;
+        background: #fff;
+    }
+
+    .ajx-receipt {
+        width: 100%;
+        max-width: none;
+        max-height: none;
+        overflow: visible;
+        border: 0;
+        border-radius: 0;
+        box-shadow: none;
+    }
+
+    .ajx-receipt-actions {
+        display: none !important;
+    }
+
+    .ajx-receipt-header {
+        background: #fff !important;
+        color: #000 !important;
+        border-bottom: 1px solid #999;
+    }
+
+    .ajx-receipt-header p {
+        color: #333 !important;
+    }
+
+    .ajx-receipt-header svg {
+        color: #000 !important;
+    }
 }

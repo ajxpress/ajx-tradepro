@@ -1,9 +1,8 @@
-import { useState, useEffect } from "react";
 import { api } from "@/lib/api";
-import { X, Loader2 } from "lucide-react";
+import { Loader2, X } from "lucide-react";
+import { useEffect, useState } from "react";
 
 type Product = { id: string; name: string; sku: string; is_serialized: boolean };
-type SerialNumber = { id: string; serial_number: string };
 
 interface RepairFormModalProps {
   isOpen: boolean;
@@ -17,7 +16,6 @@ export default function RepairFormModal({ isOpen, onClose, onSuccess, branchId }
   const [error, setError] = useState<string | null>(null);
 
   const [products, setProducts] = useState<Product[]>([]);
-  const [availableSerials, setAvailableSerials] = useState<SerialNumber[]>([]);
 
   // Form state
   const [productId, setProductId] = useState("");
@@ -56,7 +54,7 @@ export default function RepairFormModal({ isOpen, onClose, onSuccess, branchId }
       // and for serialized we'll look it up in a real flow. For now, we pass null 
       // and let the tech link it via serial text field later if needed.
       // (See note at bottom — a small backend extension is coming.)
-      
+
       await api.post("/repairs", {
         branch_id: branchId,
         product_id: productId,
