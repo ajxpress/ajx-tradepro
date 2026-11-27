@@ -160,8 +160,6 @@ export function generateEAN13SVG(
         const firstDigitX = 0.5;
         // Middle digits (7 digits from position 6 to 12)
         const middleX = width / 2;
-        // Last 6 digits on the right
-        const lastStart = 7;
 
         textElement = `
       <text x="${firstDigitX}" y="${height + 2.5}" font-family="monospace" font-size="2.2" text-anchor="start" fill="black">${code[0]}</text>
