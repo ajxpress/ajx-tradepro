@@ -1,7 +1,10 @@
 import axios from "axios";
 
+// Use the environment variable if on production (Render), fallback to local proxy for dev
+export const API_BASE_URL = import.meta.env.VITE_API_URL || "/api/v1";
+
 export const api = axios.create({
-  baseURL: "/api/v1",
+  baseURL: API_BASE_URL,
   headers: {
     "Content-Type": "application/json",
   },
@@ -72,7 +75,8 @@ api.interceptors.response.use(
       if (!isRefreshing) {
         isRefreshing = true;
         try {
-          const refreshRes = await axios.post("/api/v1/auth/refresh", {
+          // Use API_BASE_URL here so it hits the backend, not the frontend domain
+          const refreshRes = await axios.post(`${API_BASE_URL}/auth/refresh`, {
             refresh_token: refreshToken,
           });
           const newToken = refreshRes.data.access_token;
