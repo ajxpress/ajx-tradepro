@@ -1,9 +1,11 @@
 import { api } from "@/lib/api";
 import { useAuthStore } from "@/lib/auth";
 import { format } from "date-fns";
-import { AlertTriangle, CheckCircle2, Loader2, Lock, RefreshCw, TrendingUp, Wallet } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Loader2, Lock, LogOut, RefreshCw, TrendingUp, Users, Wallet } from "lucide-react";
 import { useEffect, useState } from "react";
+import CloseShiftModal from "../../components/CloseShiftModal";
 import { useBranchMpesaChannels } from "../../lib/branchPaymentChannels";
+import { listActiveShifts, type CashierShift } from "../../lib/cashierShifts";
 import "./DailyReportPage.css";
 
 type DailySession = {
@@ -66,6 +68,10 @@ export default function DailyReportPage() {
     const [isLoading, setIsLoading] = useState(true);
     const [isRefreshing, setIsRefreshing] = useState(false);
 
+    // Phase 4B: Active shifts
+    const [activeShifts, setActiveShifts] = useState<CashierShift[]>([]);
+    const [closingShift, setClosingShift] = useState<{ shift: CashierShift; expected: string } | null>(null);
+
     // Branch Channels Config
     const { channels: allBranchChannels } = useBranchMpesaChannels(user?.branch_id);
     const activeChannels = allBranchChannels.filter(c => c.enabled);
@@ -111,6 +117,29 @@ export default function DailyReportPage() {
                 setLiveSummary(liveRes.data);
             } else {
                 setLiveSummary(null);
+            }
+
+            // 2b. Fetch active shifts (if session open)
+            if (openSession && user?.branch_id) {
+                try {
+                    const shifts = await listActiveShifts(user.branch_id);
+                    // Fetch each shift's expected cash for accurate display
+                    const enriched = await Promise.all(
+                        shifts.map(async (s) => {
+                            try {
+                                const detail = await api.get(`/cashier-shifts/${s.id}`);
+                                return { ...s, expected_cash: detail.data.expected_cash };
+                            } catch {
+                                return s;
+                            }
+                        })
+                    );
+                    setActiveShifts(enriched);
+                } catch {
+                    setActiveShifts([]);
+                }
+            } else {
+                setActiveShifts([]);
             }
 
             // 3. Fetch Daily Financial Summary
@@ -309,6 +338,62 @@ export default function DailyReportPage() {
                             </div>
                         ))}
                     </div>
+
+                    {/* ACTIVE SHIFTS (Phase 4B) */}
+                    {activeShifts.length > 0 && (
+                        <div className="border-t border-slate-200 pt-6 mb-6">
+                            <div className="flex items-center gap-2 mb-3">
+                                <Users size={18} className="text-blue-600" />
+                                <h4 className="font-semibold text-slate-800">
+                                    Cashiers On Shift ({activeShifts.length})
+                                </h4>
+                            </div>
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                                {activeShifts.map((s) => (
+                                    <div
+                                        key={s.id}
+                                        className="p-3 border border-slate-200 rounded-lg bg-white flex flex-col gap-2"
+                                    >
+                                        <div className="flex items-center justify-between">
+                                            <span className="text-xs font-bold text-slate-700 uppercase">
+                                                Cashier
+                                            </span>
+                                            <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
+                                        </div>
+                                        <div className="text-sm text-slate-600">
+                                            <div className="flex justify-between">
+                                                <span>Opening</span>
+                                                <span className="font-mono">KES {Number(s.opening_cash).toLocaleString()}</span>
+                                            </div>
+                                            <div className="flex justify-between">
+                                                <span>Expected</span>
+                                                <span className="font-mono font-bold text-blue-700">
+                                                    {s.expected_cash
+                                                        ? `KES ${Number(s.expected_cash).toLocaleString()}`
+                                                        : "—"}
+                                                </span>
+                                            </div>
+                                            <div className="flex justify-between text-xs text-slate-400 mt-1">
+                                                <span>Opened</span>
+                                                <span>{format(new Date(s.opened_at), "hh:mm a")}</span>
+                                            </div>
+                                        </div>
+                                        <button
+                                            onClick={() =>
+                                                setClosingShift({
+                                                    shift: s,
+                                                    expected: s.expected_cash || "0",
+                                                })
+                                            }
+                                            className="w-full mt-1 text-xs font-bold text-red-600 border border-red-200 rounded py-1 hover:bg-red-50 flex items-center justify-center gap-1"
+                                        >
+                                            <LogOut size={12} /> Force Close
+                                        </button>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    )}
 
                     <form onSubmit={handleClose} className="grid grid-cols-1 md:grid-cols-2 gap-6 border-t border-slate-200 pt-6">
                         <div className="space-y-4">
@@ -530,6 +615,20 @@ export default function DailyReportPage() {
                     </tbody>
                 </table>
             </div>
+
+            {/* Force-close shift modal (Phase 4B) */}
+            {closingShift && (
+                <CloseShiftModal
+                    isOpen={!!closingShift}
+                    onClose={() => setClosingShift(null)}
+                    shift={closingShift.shift}
+                    expectedCash={closingShift.expected}
+                    onSuccess={async () => {
+                        setClosingShift(null);
+                        await fetchData(false);
+                    }}
+                />
+            )}
         </div>
     );
 }

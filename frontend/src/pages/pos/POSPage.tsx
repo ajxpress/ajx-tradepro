@@ -1,8 +1,14 @@
 import { useAuthStore } from "@/lib/auth";
 import { invalidateCache, useCachedFetch } from "@/lib/useCache";
-import { AlertCircle, Barcode, Lock, Search, ShoppingCart, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { AlertCircle, Barcode, Lock, LogOut, Search, ShoppingCart, Trash2, Wallet } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import CloseShiftModal from "../../components/CloseShiftModal";
+import OpenShiftModal from "../../components/OpenShiftModal";
 import { api, extractErrorMessage } from "../../lib/api";
+import {
+  getCurrentShift,
+  type CashierShift,
+} from "../../lib/cashierShifts";
 import CheckoutModal from "./CheckoutModal";
 import { HeldOrdersDrawer, type HeldOrderDetail } from "./HeldOrdersDrawer";
 import "./POSPage.css";
@@ -126,8 +132,35 @@ export default function POSPage() {
 
   const [lockedInfo, setLockedInfo] = useState<LockInfo | null>(null);
 
-  // NEW: Daily Session State
+  // Daily Session State
   const [activeSession, setActiveSession] = useState<any>(null);
+
+  // Phase 4B: Cashier Shift state
+  const [currentShift, setCurrentShift] = useState<CashierShift | null>(null);
+  const [shiftExpected, setShiftExpected] = useState<string | null>(null);
+  const [shiftLoading, setShiftLoading] = useState(true);
+  const [showOpenShiftModal, setShowOpenShiftModal] = useState(false);
+  const [showCloseShiftModal, setShowCloseShiftModal] = useState(false);
+
+  const refreshShift = useCallback(async () => {
+    if (!user?.branch_id) {
+      setCurrentShift(null);
+      setShiftExpected(null);
+      setShiftLoading(false);
+      return;
+    }
+    setShiftLoading(true);
+    try {
+      const res = await getCurrentShift(user.branch_id);
+      setCurrentShift(res.shift);
+      setShiftExpected(res.expected_cash);
+    } catch {
+      setCurrentShift(null);
+      setShiftExpected(null);
+    } finally {
+      setShiftLoading(false);
+    }
+  }, [user?.branch_id]);
 
   useEffect(() => {
     api.get("/pos/held")
@@ -146,13 +179,18 @@ export default function POSPage() {
       .catch(() => { });
   }, []);
 
-  // NEW: Fetch Daily Session
+  // Fetch Daily Session
   useEffect(() => {
     if (!user?.branch_id) return;
     api.get(`/daily-sessions/current?branch_id=${user.branch_id}`)
       .then(res => setActiveSession(res.data))
       .catch(() => setActiveSession(null));
   }, [user?.branch_id]);
+
+  // Fetch Shift on mount + when session changes
+  useEffect(() => {
+    refreshShift();
+  }, [refreshShift, activeSession?.id]);
 
   useEffect(() => {
     const handler = (e: any) => {
@@ -278,12 +316,9 @@ export default function POSPage() {
     const code = scannedCode.trim();
     if (!code) return;
 
-    console.log("[Barcode Scan] Looking up:", code);
-
     try {
       const res = await api.get(`/pos/scan/${encodeURIComponent(code)}`);
       const data = res.data;
-      console.log("[Barcode Scan] Backend found:", data);
       if (data.product_id) {
         const product = products.find((p) => p.id === data.product_id);
         if (product) {
@@ -297,7 +332,6 @@ export default function POSPage() {
         }
       }
     } catch (err: any) {
-      console.log("[Barcode Scan] Backend error:", err.response?.status, err.response?.data);
       if (err.response?.status !== 404) {
         setError(extractErrorMessage(err, "Scan failed"));
         return;
@@ -308,7 +342,6 @@ export default function POSPage() {
       (p.barcodes || []).some((b) => b.barcode === code)
     );
     if (localMatch) {
-      console.log("[Barcode Scan] Local barcode match:", localMatch.name);
       handleProductClick(localMatch);
       setSearch("");
       return;
@@ -316,7 +349,6 @@ export default function POSPage() {
 
     const skuMatch = products.find((p) => p.sku.toLowerCase() === code.toLowerCase());
     if (skuMatch) {
-      console.log("[Barcode Scan] Local SKU match:", skuMatch.name);
       handleProductClick(skuMatch);
       setSearch("");
       return;
@@ -324,13 +356,11 @@ export default function POSPage() {
 
     const nameMatch = products.find((p) => p.name.toLowerCase() === code.toLowerCase());
     if (nameMatch) {
-      console.log("[Barcode Scan] Local name match:", nameMatch.name);
       handleProductClick(nameMatch);
       setSearch("");
       return;
     }
 
-    console.warn("[Barcode Scan] No match found for:", code);
     setError(`Barcode "${code}" not found`);
   };
 
@@ -339,8 +369,6 @@ export default function POSPage() {
       e.preventDefault();
       const term = search.trim();
       if (!term) return;
-
-      console.log("[Search] Enter pressed with:", term, "barcodeMode:", barcodeMode);
 
       if (barcodeMode) {
         handleBarcodeScan(term);
@@ -428,6 +456,22 @@ export default function POSPage() {
 
   const checkoutDisabled = cart.length === 0 || wholesaleMinimumMissing || !!lockedInfo;
   const holdDisabled = cart.length === 0 || !!lockedInfo;
+
+  const handleCheckoutClick = () => {
+    if (lockedInfo) {
+      setError(lockedInfo.message);
+      return;
+    }
+    if (!activeSession) {
+      setError("No active Daily Session. Please go to Daily Reports and open a session first.");
+      return;
+    }
+    if (!currentShift) {
+      setShowOpenShiftModal(true);
+      return;
+    }
+    setIsCheckoutOpen(true);
+  };
 
   return (
     <>
@@ -542,6 +586,48 @@ export default function POSPage() {
         </div>
 
         <div className="ajx-pos-cart">
+          {/* Shift Status Bar */}
+          {!shiftLoading && activeSession && (
+            <div
+              className={`px-4 py-2 border-b flex items-center justify-between text-xs font-medium ${currentShift
+                  ? "bg-green-50 border-green-200 text-green-800"
+                  : "bg-amber-50 border-amber-200 text-amber-800"
+                }`}
+            >
+              {currentShift ? (
+                <>
+                  <div className="flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-green-600 animate-pulse" />
+                    <Wallet size={14} />
+                    <span>
+                      Shift open · Opening KES{" "}
+                      {Number(currentShift.opening_cash).toLocaleString()}
+                    </span>
+                  </div>
+                  <button
+                    onClick={() => setShowCloseShiftModal(true)}
+                    className="text-xs font-bold px-2 py-1 rounded bg-white border border-green-300 hover:bg-green-100 flex items-center gap-1"
+                  >
+                    <LogOut size={12} /> Close Shift
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center gap-2">
+                    <AlertCircle size={14} />
+                    <span>No shift open — you must open a shift before selling.</span>
+                  </div>
+                  <button
+                    onClick={() => setShowOpenShiftModal(true)}
+                    className="text-xs font-bold px-2 py-1 rounded bg-amber-600 text-white hover:bg-amber-700 flex items-center gap-1"
+                  >
+                    <Wallet size={12} /> Open Shift
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
           <div className="ajx-pos-cart-header">
             <div className="ajx-pos-cart-title">
               <ShoppingCart size={20} color="#2563eb" />
@@ -688,18 +774,7 @@ export default function POSPage() {
                 className="ajx-pos-checkout-btn"
                 style={{ flex: 2, opacity: checkoutDisabled ? 0.5 : 1 }}
                 disabled={checkoutDisabled}
-                onClick={() => {
-                  if (lockedInfo) {
-                    setError(lockedInfo.message);
-                    return;
-                  }
-                  // Check for Daily Session
-                  if (!activeSession) {
-                    setError("No active Daily Session. Please go to Daily Reports and open a session before selling.");
-                    return;
-                  }
-                  setIsCheckoutOpen(true);
-                }}
+                onClick={handleCheckoutClick}
                 title={lockedInfo ? lockedInfo.message : undefined}
               >
                 {lockedInfo
@@ -731,6 +806,7 @@ export default function POSPage() {
         onSuccess={() => {
           setCart([]);
           setActiveHoldId(null);
+          refreshShift(); // refresh expected cash after sale
           invalidateCache(`products-${user?.branch_id || "no-branch"}-${user?.organization_id || "no-org"}`);
           invalidateCache("dashboard-sales");
         }}
@@ -774,6 +850,37 @@ export default function POSPage() {
           setHeldCount((c) => Math.max(0, c - 1));
         }}
       />
+
+      {/* Phase 4B: Shift modals */}
+      {user?.branch_id && (
+        <>
+          <OpenShiftModal
+            isOpen={showOpenShiftModal}
+            onClose={() => setShowOpenShiftModal(false)}
+            branchId={user.branch_id}
+            onSuccess={async () => {
+              await refreshShift();
+              // After opening shift, immediately retry checkout
+              if (cart.length > 0) {
+                setIsCheckoutOpen(true);
+              }
+            }}
+          />
+
+          {currentShift && shiftExpected !== null && (
+            <CloseShiftModal
+              isOpen={showCloseShiftModal}
+              onClose={() => setShowCloseShiftModal(false)}
+              shift={currentShift}
+              expectedCash={shiftExpected}
+              onSuccess={async () => {
+                await refreshShift();
+                setCart([]);
+              }}
+            />
+          )}
+        </>
+      )}
     </>
   );
 }
