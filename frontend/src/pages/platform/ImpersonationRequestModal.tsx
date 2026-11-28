@@ -3,7 +3,6 @@ import { Clock, X } from "lucide-react";
 import { useState } from "react";
 
 interface Props {
-    orgId: string;
     orgName: string;
     ownerUserId: string;
     ownerName: string;
@@ -19,7 +18,7 @@ const DURATION_OPTIONS = [
     { label: "1 day", hours: 24 },
 ];
 
-export default function ImpersonationRequestModal({ orgId, orgName, ownerUserId, ownerName, onClose }: Props) {
+export default function ImpersonationRequestModal({ orgName, ownerUserId, ownerName, onClose }: Props) {
     const [durationOption, setDurationOption] = useState<number | "custom" | "until_ended">(1);
     const [customHours, setCustomHours] = useState("2");
     const [reason, setReason] = useState("");

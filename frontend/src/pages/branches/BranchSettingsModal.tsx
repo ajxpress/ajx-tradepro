@@ -323,7 +323,7 @@ export default function BranchSettingsModal({
                                     </div>
                                 ) : (
                                     <div className="space-y-4">
-                                        {mpesaForm.channels.map((ch, idx) => (
+                                        {mpesaForm.channels.map((ch) => (
                                             <div key={ch.id} className="p-3 border border-slate-200 rounded-lg bg-slate-50 relative">
                                                 <button type="button" onClick={() => removeMpesaChannel(ch.id)} className="absolute top-3 right-3 text-red-500 hover:bg-red-50 p-1 rounded">
                                                     <Trash2 size={16} />

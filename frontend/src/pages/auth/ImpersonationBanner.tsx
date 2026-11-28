@@ -39,7 +39,7 @@ export default function ImpersonationBanner() {
 
     const handleExit = async () => {
         // End session on server
-        if (user.impersonation.session_id) {
+        if (user?.impersonation?.session_id) {
             try {
                 await api.post(`/impersonation/${user.impersonation.session_id}/exit`);
             } catch { }
@@ -55,7 +55,7 @@ export default function ImpersonationBanner() {
                 <span>
                     ⚠️ Impersonating <strong>{user.full_name}</strong> — expires in {timeLeft}
                 </span>
-                <span className="text-xs opacity-70">Admin: {user.impersonation.admin_name}</span>
+                <span className="text-xs opacity-70">Admin: {user?.impersonation?.admin_name || "Unknown"}</span>
             </div>
             <button
                 onClick={handleExit}
