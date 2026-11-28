@@ -1,3 +1,6 @@
+import asyncio
+from contextlib import asynccontextmanager
+
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
@@ -40,6 +43,25 @@ from app.api.v1 import stock as stock_router
 from app.api.v1 import branch_payment_channels
 
 from app.core.audit_listener import register_audit_listeners
+from app.services.session_scheduler import run_session_scheduler
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """
+    Startup / shutdown lifecycle.
+    - Startup: start the midnight session auto-close scheduler as a background task.
+    - Shutdown: cancel the scheduler task and wait for it to exit cleanly.
+    """
+    scheduler_task = asyncio.create_task(run_session_scheduler())
+    try:
+        yield
+    finally:
+        scheduler_task.cancel()
+        try:
+            await scheduler_task
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(
@@ -48,6 +70,7 @@ app = FastAPI(
     description="AJX TRADEPRO — Wholesale • Retail • Inventory • Accounting",
     docs_url="/docs" if settings.APP_DEBUG else None,
     redoc_url=None,
+    lifespan=lifespan,
 )
 
 # CORS first

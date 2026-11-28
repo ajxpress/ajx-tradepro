@@ -16,7 +16,12 @@ class Branch(Base, TenantMixin):
     address: Mapped[Optional[str]] = mapped_column(String(400), nullable=True)
     phone: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    
+
+    # NEW: IANA timezone name for this branch's business-day boundaries
+    timezone: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="Africa/Nairobi", server_default="Africa/Nairobi"
+    )
+
     # JSONB settings for branch-specific configurations (e.g., receipt layout)
     settings: Mapped[dict] = mapped_column(
         JSONB, 

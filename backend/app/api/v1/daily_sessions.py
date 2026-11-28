@@ -22,8 +22,9 @@ from app.schemas.daily_session import (
     OpeningBalanceEntry,
     ClosingBalanceEntry,
 )
-from app.services.session_finance import _normalise_detail, summarise_channel
 from app.services.branch_payment_channels import get_enabled_channels
+from app.services.branch_time import branch_today
+from app.services.session_finance import _normalise_detail, summarise_channel
 
 router = APIRouter(prefix="/daily-sessions", tags=["daily_sessions"])
 
@@ -87,7 +88,8 @@ def open_session(
         raise HTTPException(status_code=404, detail="Branch not found")
     _assert_branch_access(current_user, branch)
 
-    today = date.today()
+    # Branch-local business day
+    today = branch_today(branch.timezone)
 
     existing = db.execute(
         select(DailySession).where(
@@ -120,7 +122,7 @@ def open_session(
             )
         ]
     elif payload.open_with_zero_balances:
-        # NEW: Read the branch config to generate 0-balance entries for all enabled channels
+        # Read the branch config to generate 0-balance entries for all enabled channels
         configured = get_enabled_channels(branch)
         opening_entries = [
             OpeningBalanceEntry(
@@ -183,7 +185,6 @@ def get_current_session(
 
     target_branch = branch_id or getattr(current_user, "branch_id", None)
     if target_branch is None:
-        # Owners / accountants may query branch=... ; require it explicitly
         raise HTTPException(status_code=400, detail="branch_id is required")
 
     branch = db.get(Branch, target_branch)
@@ -191,11 +192,14 @@ def get_current_session(
         raise HTTPException(status_code=404, detail="Branch not found")
     _assert_branch_access(current_user, branch)
 
+    # Branch-local business day
+    today = branch_today(branch.timezone)
+
     session = db.execute(
         select(DailySession).where(
             DailySession.organization_id == current_user.organization_id,
             DailySession.branch_id == target_branch,
-            DailySession.session_date == date.today(),
+            DailySession.session_date == today,
             DailySession.status == "OPEN",
         )
     ).scalar_one_or_none()
@@ -272,7 +276,6 @@ def close_session(
     if session.status != "OPEN":
         raise HTTPException(status_code=400, detail=f"Session is {session.status}, cannot close")
 
-    # Build the map of actual-counts to apply.
     actuals: dict[tuple[str, str], Decimal] = {}
     if payload.closing_channels:
         for entry in payload.closing_channels:
@@ -281,12 +284,10 @@ def close_session(
     elif payload.actual_cash is not None:
         actuals[(PaymentMethod.CASH.value, "")] = payload.actual_cash
 
-    # Load (or lazily create) channel rows.
     channel_rows = db.execute(
         select(SessionPaymentChannel).where(SessionPaymentChannel.session_id == session.id)
     ).scalars().all()
     if not channel_rows:
-        # Session opened before this upgrade — create the CASH row from legacy field.
         channel_rows = [
             _ensure_channel_row(
                 db,
@@ -331,7 +332,6 @@ def close_session(
             legacy_cash_actual = actual
             legacy_cash_variance = variance
 
-    # Mirror into legacy fields for old reports.
     if legacy_cash_expected is not None:
         session.expected_cash = legacy_cash_expected
         session.actual_cash = legacy_cash_actual
@@ -341,6 +341,98 @@ def close_session(
     session.closed_at = now
     session.notes = payload.notes
     session.status = "CLOSED"
+    session.close_type = "MANUAL"
+
+    db.commit()
+    db.refresh(session)
+    return session
+
+
+@router.post("/{session_id}/resume", response_model=DailySessionResponse)
+def resume_session(
+    *,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_user),
+    session_id: UUID,
+) -> DailySessionResponse:
+    """
+    Resume a session that was closed earlier today by mistake.
+    Only allowed if:
+      - The session belongs to TODAY (branch timezone)
+      - The session is CLOSED (not OPEN)
+      - close_type == MANUAL (not AUTO)
+      - No other OPEN session exists today
+    Only OWNER or MANAGER can resume.
+    """
+    if current_user.role not in {Role.OWNER, Role.MANAGER}:
+        raise HTTPException(
+            status_code=403,
+            detail="Only owners or managers can resume a session",
+        )
+
+    session = db.execute(
+        select(DailySession)
+        .where(
+            DailySession.id == session_id,
+            DailySession.organization_id == current_user.organization_id,
+        )
+        .with_for_update()
+    ).scalar_one_or_none()
+
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    branch = db.get(Branch, session.branch_id)
+    if not branch:
+        raise HTTPException(status_code=404, detail="Branch not found")
+
+    today = branch_today(branch.timezone)
+
+    if session.session_date != today:
+        raise HTTPException(
+            status_code=400,
+            detail="Only today's sessions can be resumed. Use a new session for past days.",
+        )
+
+    if session.status == "OPEN":
+        raise HTTPException(status_code=400, detail="Session is already open")
+
+    if session.close_type == "AUTO":
+        raise HTTPException(
+            status_code=400,
+            detail="Auto-closed sessions cannot be resumed. The day has ended — open a new session.",
+        )
+
+    other_open = db.execute(
+        select(DailySession).where(
+            DailySession.organization_id == current_user.organization_id,
+            DailySession.branch_id == session.branch_id,
+            DailySession.session_date == today,
+            DailySession.status == "OPEN",
+            DailySession.id != session.id,
+        )
+    ).scalar_one_or_none()
+    if other_open:
+        raise HTTPException(
+            status_code=400,
+            detail="Another session is already open for this branch today.",
+        )
+
+    session.status = "OPEN"
+    session.closed_by_user_id = None
+    session.closed_at = None
+    session.auto_closed_at = None
+    session.close_type = "MANUAL"
+    session.resumed_count = (session.resumed_count or 0) + 1
+
+    # Clear the closed state on channel rows
+    channel_rows = db.execute(
+        select(SessionPaymentChannel).where(SessionPaymentChannel.session_id == session.id)
+    ).scalars().all()
+    for ch in channel_rows:
+        ch.actual_balance = None
+        ch.variance = None
+        ch.closed_at = None
 
     db.commit()
     db.refresh(session)

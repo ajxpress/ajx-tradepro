@@ -10,6 +10,8 @@ type DailySession = {
     id: string;
     session_date: string;
     status: string;
+    close_type?: "MANUAL" | "AUTO";
+    resumed_count?: number;
     opening_cash: string;
     expected_cash: string | null;
     actual_cash: string | null;
@@ -58,6 +60,7 @@ export default function DailyReportPage() {
     const { user } = useAuthStore();
     const [sessions, setSessions] = useState<DailySession[]>([]);
     const [activeSession, setActiveSession] = useState<DailySession | null>(null);
+    const [todayClosedSession, setTodayClosedSession] = useState<DailySession | null>(null);
     const [liveSummary, setLiveSummary] = useState<LiveSessionSummary | null>(null);
     const [summary, setSummary] = useState<DailySummary | null>(null);
     const [isLoading, setIsLoading] = useState(true);
@@ -66,8 +69,6 @@ export default function DailyReportPage() {
     // Branch Channels Config
     const { channels: allBranchChannels } = useBranchMpesaChannels(user?.branch_id);
     const activeChannels = allBranchChannels.filter(c => c.enabled);
-    // Cash is usually not an M-Pesa channel in our hook, so we add it manually for UI
-    // (Assuming all branches have Cash enabled by default)
     const displayChannels = [
         { method: "CASH", detail: null, display_name: "Cash", id: "cash" },
         ...activeChannels.map(c => ({ method: c.method, detail: c.detail, display_name: c.display_name, id: c.id }))
@@ -94,6 +95,15 @@ export default function DailyReportPage() {
                 (s: DailySession) => s.status === "OPEN" && s.session_date === today
             );
             setActiveSession(openSession || null);
+
+            // 1b. Detect today's closed session (for Resume)
+            const closedToday = sessionsRes.data.find(
+                (s: DailySession) =>
+                    s.session_date === today &&
+                    s.status === "CLOSED" &&
+                    s.close_type !== "AUTO"
+            );
+            setTodayClosedSession(openSession ? null : (closedToday || null));
 
             // 2. Fetch Live Summary if open
             if (openSession) {
@@ -139,7 +149,6 @@ export default function DailyReportPage() {
                     open_with_zero_balances: true,
                 });
             } else {
-                // Convert the openingBalances map into the array the backend expects
                 const channelsArray = displayChannels.map(ch => ({
                     method: ch.method,
                     detail: ch.detail,
@@ -167,7 +176,6 @@ export default function DailyReportPage() {
         setError(null);
         setIsSubmitting(true);
         try {
-            // Map the liveSummary channel_summaries to the closing payload
             const closingChannels = liveSummary.channel_summaries.map(cs => ({
                 method: cs.method,
                 detail: cs.detail,
@@ -183,6 +191,20 @@ export default function DailyReportPage() {
             await fetchData();
         } catch (err: any) {
             setError(err.response?.data?.detail || "Failed to close session");
+        } finally {
+            setIsSubmitting(false);
+        }
+    };
+
+    const handleResume = async () => {
+        if (!todayClosedSession) return;
+        setError(null);
+        setIsSubmitting(true);
+        try {
+            await api.post(`/daily-sessions/${todayClosedSession.id}/resume`);
+            await fetchData();
+        } catch (err: any) {
+            setError(err.response?.data?.detail || "Failed to resume session");
         } finally {
             setIsSubmitting(false);
         }
@@ -224,6 +246,30 @@ export default function DailyReportPage() {
                 </div>
             )}
 
+            {/* RESUME SESSION CARD */}
+            {!activeSession && todayClosedSession && (
+                <div className="fin-card" style={{ marginBottom: "2rem", border: "2px solid #fbbf24" }}>
+                    <h3 style={{ margin: 0, color: "#b45309", textTransform: "none", marginBottom: "1rem" }}>
+                        Session Closed Earlier Today
+                    </h3>
+                    <p style={{ color: "#78350f", marginBottom: "1rem", fontSize: "0.9rem" }}>
+                        Your session was closed at{" "}
+                        {todayClosedSession.closed_at
+                            ? format(new Date(todayClosedSession.closed_at), "hh:mm a")
+                            : "an unknown time"}
+                        . If the business is still operating, you can resume it instead of opening a new one.
+                    </p>
+                    <button
+                        onClick={handleResume}
+                        disabled={isSubmitting}
+                        className="btn btn-green"
+                        style={{ padding: "0.6rem 1.2rem", background: "#16a34a", color: "white", borderRadius: "8px", fontWeight: 600, border: "none", cursor: "pointer" }}
+                    >
+                        {isSubmitting ? "Resuming..." : "Resume Session"}
+                    </button>
+                </div>
+            )}
+
             {/* SESSION MANAGEMENT (OPEN / CLOSE) */}
             {activeSession && liveSummary ? (
                 <div className="fin-card" style={{ marginBottom: "2rem", border: "2px solid #bfdbfe" }}>
@@ -231,6 +277,11 @@ export default function DailyReportPage() {
                         <h3 style={{ margin: 0, color: "#1e40af", textTransform: "none", display: "flex", alignItems: "center", gap: "8px" }}>
                             <Lock size={20} /> Session Active for {format(new Date(), "MMMM d, yyyy")}
                         </h3>
+                        {(activeSession.resumed_count ?? 0) > 0 && (
+                            <span className="text-xs font-bold text-amber-600">
+                                Resumed ×{activeSession.resumed_count}
+                            </span>
+                        )}
                     </div>
 
                     {/* LIVE SUMMARY GRID */}
@@ -304,7 +355,8 @@ export default function DailyReportPage() {
                         </div>
                     </form>
                 </div>
-            ) : (
+            ) : !activeSession && !todayClosedSession ? (
+                // Only show "Start Your Day" if there's no resume opportunity
                 <div className="fin-card" style={{ marginBottom: "2rem", border: "2px solid #bbf7d0" }}>
                     <h3 style={{ margin: 0, color: "#166534", textTransform: "none", marginBottom: "1.5rem" }}>
                         Start Your Day
@@ -346,7 +398,7 @@ export default function DailyReportPage() {
                         </div>
                     </form>
                 </div>
-            )}
+            ) : null}
 
             {/* FINANCIAL INTELLIGENCE GRID */}
             {summary && (
@@ -433,6 +485,34 @@ export default function DailyReportPage() {
                                         <span className={`status-badge ${s.status.toLowerCase()}`}>
                                             {s.status}
                                         </span>
+                                        {s.close_type === "AUTO" && (
+                                            <span
+                                                className="status-badge ml-1"
+                                                style={{
+                                                    background: "#fef3c7",
+                                                    color: "#92400e",
+                                                    padding: "2px 8px",
+                                                    borderRadius: "9999px",
+                                                    fontSize: "0.7rem",
+                                                    fontWeight: 600,
+                                                    marginLeft: "4px",
+                                                }}
+                                            >
+                                                AUTO
+                                            </span>
+                                        )}
+                                        {(s.resumed_count ?? 0) > 0 && (
+                                            <span
+                                                style={{
+                                                    marginLeft: "6px",
+                                                    fontSize: "0.7rem",
+                                                    color: "#b45309",
+                                                    fontWeight: 600,
+                                                }}
+                                            >
+                                                ×{s.resumed_count}
+                                            </span>
+                                        )}
                                     </td>
                                     <td>KES {Number(s.opening_cash).toLocaleString()}</td>
                                     <td>{s.expected_cash ? `KES ${Number(s.expected_cash).toLocaleString()}` : "—"}</td>

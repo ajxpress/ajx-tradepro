@@ -17,8 +17,7 @@ class DailySession(Base, TenantMixin):
 
     Status values:
       OPEN        - active, accepting transactions
-      CLOSED      - closed manually by a user
-      AUTO_CLOSED - closed by the midnight scheduler
+      CLOSED      - closed (manually or by the system)
     """
     __tablename__ = "daily_sessions"
 
@@ -31,6 +30,11 @@ class DailySession(Base, TenantMixin):
     session_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, default="OPEN", index=True
+    )
+
+    # NEW: MANUAL | AUTO
+    close_type: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="MANUAL", server_default="MANUAL"
     )
 
     # LEGACY single-channel field — kept for backward compatibility.
