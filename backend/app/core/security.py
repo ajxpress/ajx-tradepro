@@ -6,7 +6,13 @@ from passlib.context import CryptContext
 
 from app.core.config import settings
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+# Force passlib to use bcrypt explicitly and avoid the broken __about__ detection
+# that causes 500 errors on Python 3.13 with newer bcrypt versions.
+pwd_context = CryptContext(
+    schemes=["bcrypt"],
+    deprecated="auto",
+    bcrypt__ident="2b",
+)
 
 
 def hash_password(plain: str) -> str:
