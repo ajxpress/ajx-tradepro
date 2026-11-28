@@ -7,7 +7,8 @@ import {
 import { useAuthStore } from "@/lib/auth";
 import { useCachedFetch } from "@/lib/useCache";
 import { format } from "date-fns";
-import { api } from "../../lib/api"; // NEW: for session fetch
+import { Link } from "react-router-dom"; // NEW: for client-side routing
+import { api } from "../../lib/api"; // for session fetch
 
 import {
   AlertTriangle,
@@ -341,7 +342,7 @@ export default function Dashboard() {
       </section>
 
       {/* =====================================
-          NEW: TODAY'S SESSION STRIP
+          TODAY'S SESSION STRIP
       ===================================== */}
       {!sessionLoading && (
         <>
@@ -361,12 +362,12 @@ export default function Dashboard() {
                   </p>
                 </div>
               </div>
-              <a
-                href="/daily-sessions"
+              <Link
+                to="/daily-sessions"
                 className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white font-semibold text-sm rounded-lg transition-colors"
               >
                 Open Session
-              </a>
+              </Link>
             </div>
           ) : liveSummary ? (
             // Session open — show per-channel summary
@@ -381,12 +382,12 @@ export default function Dashboard() {
                     Opened at {format(new Date(), "hh:mm a")}
                   </span>
                 </div>
-                <a
-                  href="/daily-sessions"
+                <Link
+                  to="/daily-sessions"
                   className="text-xs font-bold text-white bg-white/20 hover:bg-white/30 px-3 py-1.5 rounded-md transition-colors"
                 >
                   Manage →
-                </a>
+                </Link>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 p-4">
                 {liveSummary.channel_summaries.map((ch) => (
@@ -446,8 +447,8 @@ export default function Dashboard() {
             <button
               onClick={() => setViewCurrentBranchOnly(false)}
               className={`flex items-center gap-2 px-4 py-2 text-sm font-bold rounded-lg transition-all ${!viewCurrentBranchOnly
-                  ? "bg-white text-slate-900 shadow-sm"
-                  : "text-slate-500 hover:text-slate-700"
+                ? "bg-white text-slate-900 shadow-sm"
+                : "text-slate-500 hover:text-slate-700"
                 }`}
             >
               <Globe size={16} />
@@ -456,8 +457,8 @@ export default function Dashboard() {
             <button
               onClick={() => setViewCurrentBranchOnly(true)}
               className={`flex items-center gap-2 px-4 py-2 text-sm font-bold rounded-lg transition-all ${viewCurrentBranchOnly
-                  ? "bg-white text-slate-900 shadow-sm"
-                  : "text-slate-500 hover:text-slate-700"
+                ? "bg-white text-slate-900 shadow-sm"
+                : "text-slate-500 hover:text-slate-700"
                 }`}
             >
               <Building2 size={16} />
@@ -559,12 +560,12 @@ export default function Dashboard() {
                 >
                   <span
                     className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold mr-4 ${index === 0
-                        ? "bg-amber-100 text-amber-700"
-                        : index === 1
-                          ? "bg-slate-200 text-slate-700"
-                          : index === 2
-                            ? "bg-orange-100 text-orange-700"
-                            : "bg-slate-50 text-slate-500"
+                      ? "bg-amber-100 text-amber-700"
+                      : index === 1
+                        ? "bg-slate-200 text-slate-700"
+                        : index === 2
+                          ? "bg-orange-100 text-orange-700"
+                          : "bg-slate-50 text-slate-500"
                       }`}
                   >
                     {index + 1}
@@ -684,12 +685,12 @@ export default function Dashboard() {
                     {Number(item.reorder_level).toFixed(2)})
                   </p>
                 </div>
-                <a
-                  href="/products"
+                <Link
+                  to="/products"
                   className="px-4 py-2 text-xs font-bold uppercase tracking-wider text-blue-600 bg-blue-50 rounded-lg hover:bg-blue-100 transition-colors"
                 >
                   Restock
-                </a>
+                </Link>
               </li>
             ))}
           </ul>
