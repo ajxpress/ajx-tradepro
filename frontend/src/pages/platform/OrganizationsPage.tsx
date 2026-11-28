@@ -645,7 +645,6 @@ export default function OrganizationsPage() {
             {/* IMPERSONATION REQUEST MODAL */}
             {impersonationModal && selected && (
                 <ImpersonationRequestModal
-                    orgId={selected.id}
                     orgName={selected.name}
                     ownerUserId={selected.users.find((u: any) => u.role === "OWNER")?.id || ""}
                     ownerName={selected.owner_name || "Owner"}
