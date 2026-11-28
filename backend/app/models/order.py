@@ -23,6 +23,10 @@ class Order(Base, TenantMixin):
     cashier_id: Mapped[Optional[UUID]] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+    # NEW: which shift is this order attributed to
+    cashier_shift_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("cashier_shifts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     sales_rep_id: Mapped[Optional[UUID]] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -64,6 +68,7 @@ class Order(Base, TenantMixin):
     items = relationship(
         "SaleItem", back_populates="order", cascade="all, delete-orphan", lazy="selectin"
     )
+
 
 class SaleItem(Base, TenantMixin):
     __tablename__ = "sale_items"

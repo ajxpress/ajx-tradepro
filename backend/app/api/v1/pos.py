@@ -97,6 +97,12 @@ def checkout(
     if not current_user.branch_id:
         raise HTTPException(status_code=400, detail="User must be assigned to a branch")
 
+    # Phase 4B: link order to current cashier's shift (if any)
+    from app.services.cashier_shift import get_current_shift
+    current_shift = get_current_shift(
+        db, user_id=current_user.id, branch_id=current_user.branch_id
+    )
+
     if not hasattr(payload, "items") or not payload.items:
         raise HTTPException(status_code=400, detail="Cart is empty")
 
@@ -139,7 +145,7 @@ def checkout(
         line_price_type = line.price_type or payload.price_type
 
         base_qty = line.quantity * tier.base_unit_quantity
-        
+
         # FIX: Use line_price_type (previously referenced before assignment)
         if (
             line_price_type.value == "WHOLESALE"
@@ -247,6 +253,7 @@ def checkout(
         branch_id=current_user.branch_id,
         customer_id=payload.customer_id,
         cashier_id=current_user.id,
+        cashier_shift_id=current_shift.id if current_shift else None,   # <-- NEW (Phase 4B)
         cart_session_id=payload.cart_session_id,
         order_code=order_code,
         status=OrderStatus.PENDING_APPROVAL if requires_approval else OrderStatus.PENDING_PAYMENT,
@@ -467,6 +474,15 @@ def pay_order(
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
+    # Phase 4B: backfill the shift link if it's missing (safe for old orders)
+    if order.cashier_shift_id is None:
+        from app.services.cashier_shift import get_current_shift
+        current_shift = get_current_shift(
+            db, user_id=current_user.id, branch_id=order.branch_id
+        )
+        if current_shift:
+            order.cashier_shift_id = current_shift.id
+
     manual_mpesa_reference = None
     payment_idempotency_key = payload.idempotency_key
     if payload.method == PaymentMethod.MPESA:
@@ -631,6 +647,7 @@ def pay_order(
         payment_reference=payment.payment_reference,
     )
 
+
 @router.get("/orders/{order_id}/receipt", response_model=ReceiptResponse)
 def get_receipt(
     *,
@@ -653,7 +670,7 @@ def get_receipt(
     branch = db.get(Branch, order.branch_id)
     cashier = db.get(User, order.cashier_id) if order.cashier_id else None
     org = db.get(Organization, order.organization_id)
-    
+
     # Pull settings from BOTH org and branch
     org_settings = dict(org.settings or {}) if org else {}
     branch_settings = dict(branch.settings or {}) if branch else {}
@@ -737,7 +754,7 @@ def get_receipt(
         change=total_change,
         payment_method=payment_method,
         payment_reference=payment_reference,
-        
+
         # New Receipt Settings fields
         header_text=branch_settings.get("header_text"),
         footer_text=branch_settings.get("footer_text") or "Thank you for shopping!",
@@ -792,17 +809,17 @@ def initiate_order_mpesa_stk_push(
     # 2. Validate Input
     phone = payload.get("phone", "").strip()
     normalized_phone = normalize_phone(phone)
-    
+
     total_amount = float(order.total)
     if total_amount < 1 or not total_amount.is_integer():
         raise HTTPException(status_code=400, detail="M-Pesa requires a whole-shilling order total of at least KES 1.")
 
     channel_type = str(payload.get("channel_type") or "TILL").upper()
-    account_number = payload.get("account_number") # Paybill requires this
-    
+    account_number = payload.get("account_number")  # Paybill requires this
+
     # Find the selected channel in the branch's config (if any)
     matched_channel = next(
-        (c for c in mpesa_creds["channels"] if c.get("method") == "MPESA" and c.get("detail") == channel_type), 
+        (c for c in mpesa_creds["channels"] if c.get("method") == "MPESA" and c.get("detail") == channel_type),
         None
     )
 
@@ -1137,7 +1154,7 @@ def get_order_mpesa_status(
         attempt.result_desc = "M-Pesa payment confirmed and recorded successfully."
         attempt.payment_id = payment.id
         attempt.finalized_at = datetime.now(timezone.utc)
-        
+
         db.commit()
         db.refresh(attempt)
         db.refresh(order)
@@ -1189,6 +1206,7 @@ def get_order_mpesa_status(
         "order_status": order.status.value,
         "reconciliation_required": False,
     }
+
 
 @router.get("/orders")
 def list_orders(

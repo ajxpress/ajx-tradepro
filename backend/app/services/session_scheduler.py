@@ -1,10 +1,11 @@
 """
 Background job: closes any OPEN session whose session_date is before
-"today" in the branch's timezone. Runs once at startup (to catch missed
-runs after a restart) and then every 60 seconds.
+"today" in the branch's timezone, and any OPEN cashier shift whose
+session has ended. Runs once at startup (to catch missed runs after a
+restart) and then every 60 seconds.
 
-Idempotent: safe to run any number of times. A session that's already
-CLOSED or AUTO_CLOSED is skipped.
+Idempotent: safe to run any number of times. Sessions that are already
+CLOSED or AUTO_CLOSED, and shifts already CLOSED, are skipped.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from app.models.branch import Branch
 from app.models.daily_session import DailySession
 from app.models.session_payment_channel import SessionPaymentChannel
 from app.services.branch_time import branch_today
+from app.services.cashier_shift import close_all_open_shifts_for_stale_sessions
 from app.services.session_finance import summarise_channel
 
 logger = logging.getLogger(__name__)
@@ -30,26 +32,22 @@ async def _sweep_once() -> None:
     """Run one cleanup pass. Safe to call any time, any number of times."""
     db = SessionLocal()
     try:
-        # Get all OPEN sessions whose session_date is strictly in the past
-        # for their branch's timezone.
+        # 1. Close stale Daily Sessions
         open_sessions = db.execute(
             select(DailySession).where(DailySession.status == "OPEN")
         ).scalars().all()
 
-        if not open_sessions:
-            return
-
         # Group branch_ids so we can look up timezones once per branch.
-        branch_ids = {s.branch_id for s in open_sessions}
+        branch_ids = {s.branch_id for s in open_sessions} if open_sessions else set()
         branches = {
             b.id: b
             for b in db.execute(
                 select(Branch).where(Branch.id.in_(branch_ids))
             ).scalars().all()
-        }
+        } if branch_ids else {}
 
         now_utc = datetime.now(timezone.utc)
-        closed_count = 0
+        closed_sessions = 0
 
         for session in open_sessions:
             branch = branches.get(session.branch_id)
@@ -91,11 +89,17 @@ async def _sweep_once() -> None:
             session.closed_by_user_id = None
             session.notes = "Auto-closed by system at end of business day."
 
-            closed_count += 1
+            closed_sessions += 1
 
-        if closed_count:
+        # 2. Close stale cashier shifts (uses same transaction)
+        closed_shifts = close_all_open_shifts_for_stale_sessions(db)
+
+        if closed_sessions or closed_shifts:
             db.commit()
-            logger.info(f"[session_scheduler] Auto-closed {closed_count} stale session(s).")
+            logger.info(
+                f"[session_scheduler] Auto-closed {closed_sessions} session(s), "
+                f"{closed_shifts} shift(s)."
+            )
         else:
             db.rollback()  # nothing changed
 
