@@ -41,8 +41,11 @@ from app.api.v1 import platform as platform_router
 from app.api.v1 import audit as audit_router
 from app.api.v1 import stock as stock_router
 from app.api.v1 import branch_payment_channels
-# NEW (Phase 4B): cashier shifts
+# Phase 4B: cashier shifts
 from app.api.v1 import cashier_shifts as cashier_shifts_router
+# Phase 4C: cash transfers + adjustments
+from app.api.v1 import cashier_transfers as cashier_transfers_router
+from app.api.v1 import cash_adjustments as cash_adjustments_router
 
 from app.core.audit_listener import register_audit_listeners
 from app.services.session_scheduler import run_session_scheduler
@@ -104,7 +107,9 @@ app.include_router(customers_router.router, prefix="/api/v1")
 app.include_router(settings_router.router, prefix="/api/v1")
 app.include_router(mpesa_webhooks_router.router, prefix="/api/v1")
 app.include_router(daily_sessions_router.router, prefix="/api/v1")
-app.include_router(cashier_shifts_router.router, prefix="/api/v1")   # NEW
+app.include_router(cashier_shifts_router.router, prefix="/api/v1")       # Phase 4B
+app.include_router(cashier_transfers_router.router, prefix="/api/v1")    # Phase 4C
+app.include_router(cash_adjustments_router.router, prefix="/api/v1")     # Phase 4C
 app.include_router(permissions_router.router, prefix="/api/v1")
 app.include_router(impersonation_router.router, prefix="/api/v1")
 app.include_router(subscription_router.router, prefix="/api/v1")

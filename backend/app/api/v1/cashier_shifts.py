@@ -1,24 +1,47 @@
+"""
+Cashier shift routes.
+
+State machine (Phase 4C-1):
+  OPEN
+    ├─ close (variance == 0)         → CLOSED
+    ├─ close (variance != 0)         → PENDING_APPROVAL
+    └─ auto-close by midnight        → CLOSED_AUTO_UNRECONCILED
+         └─ reconcile
+              ├─ variance == 0       → CLOSED
+              └─ variance != 0       → PENDING_APPROVAL
+  PENDING_APPROVAL
+    └─ approve                       → CLOSED
+
+close_type values:
+  MANUAL — cashier closed their own shift
+  FORCE  — manager/owner closed another cashier's shift
+  AUTO   — midnight scheduler
+"""
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api import deps
 from app.core.permissions import require_permission
+from app.models.audit_log import AuditAction
 from app.models.branch import Branch
 from app.models.cashier_shift import CashierShift
+from app.models.daily_session import DailySession
 from app.models.enums import Role
 from app.models.user import User
+from app.services import audit as audit_svc
 from app.services import cashier_shift as shift_svc
 from app.services.branch_time import branch_today
-from app.models.daily_session import DailySession
 
 router = APIRouter(prefix="/cashier-shifts", tags=["cashier_shifts"])
+
+_MANAGER_ROLES = (Role.OWNER, Role.MANAGER, Role.SUPER_ADMIN)
 
 
 # ===========================================================================
@@ -36,6 +59,10 @@ class ShiftResponse(BaseModel):
     opened_at: datetime
     closed_at: Optional[datetime] = None
     close_type: str
+    close_reason: Optional[str] = None
+    approved_by_user_id: Optional[UUID] = None
+    approved_at: Optional[datetime] = None
+    approval_notes: Optional[str] = None
     notes: Optional[str] = None
 
     model_config = {"from_attributes": True}
@@ -51,13 +78,28 @@ class CloseShiftRequest(BaseModel):
     notes: Optional[str] = None
 
 
+class ForceCloseShiftRequest(BaseModel):
+    actual_cash: Decimal = Field(..., ge=0)
+    reason: str = Field(..., min_length=3, max_length=500)
+    notes: Optional[str] = None
+
+
+class ReconcileShiftRequest(BaseModel):
+    actual_cash: Decimal = Field(..., ge=0)
+    notes: Optional[str] = None
+
+
+class ApproveShiftRequest(BaseModel):
+    notes: Optional[str] = Field(default=None, max_length=500)
+
+
 class CurrentShiftResponse(BaseModel):
     shift: Optional[ShiftResponse] = None
     expected_cash: Optional[Decimal] = None
 
 
 # ===========================================================================
-# POST /open — Cashier opens their shift
+# POST /open
 # ===========================================================================
 @router.post("/open", response_model=ShiftResponse, status_code=201)
 def open_shift(
@@ -70,9 +112,11 @@ def open_shift(
     if not branch or branch.organization_id != current_user.organization_id:
         raise HTTPException(status_code=404, detail="Branch not found")
 
-    # Cashiers can only open for their own branch; managers/owners can open for any branch (still restricted to their org)
     if current_user.role == Role.CASHIER and current_user.branch_id != payload.branch_id:
-        raise HTTPException(status_code=403, detail="Cashiers can only open shifts in their own branch")
+        raise HTTPException(
+            status_code=403,
+            detail="Cashiers can only open shifts in their own branch",
+        )
 
     try:
         shift = shift_svc.open_shift(
@@ -91,7 +135,7 @@ def open_shift(
 
 
 # ===========================================================================
-# GET /current — Get the current user's open shift
+# GET /current
 # ===========================================================================
 @router.get("/current", response_model=CurrentShiftResponse)
 def get_current_shift(
@@ -118,7 +162,7 @@ def get_current_shift(
 
 
 # ===========================================================================
-# POST /{id}/close — Cashier closes their shift
+# POST /{id}/close — cashier closes own shift
 # ===========================================================================
 @router.post("/{shift_id}/close", response_model=ShiftResponse)
 def close_shift(
@@ -128,33 +172,23 @@ def close_shift(
     shift_id: UUID,
     payload: CloseShiftRequest,
 ) -> ShiftResponse:
-    shift = db.execute(
-        select(CashierShift)
-        .where(
-            CashierShift.id == shift_id,
-            CashierShift.organization_id == current_user.organization_id,
+    shift = _lock_shift(db, shift_id, current_user.organization_id)
+    _assert_open(shift)
+
+    if shift.user_id != current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="You can only close your own shift. Managers must use force-close.",
         )
-        .with_for_update()
-    ).scalar_one_or_none()
-    if not shift:
-        raise HTTPException(status_code=404, detail="Shift not found")
 
-    if shift.status != "OPEN":
-        raise HTTPException(status_code=400, detail=f"Shift is {shift.status}")
-
-    # Only the shift owner or a manager/owner can close
-    is_owner = shift.user_id == current_user.id
-    is_manager = current_user.role in (Role.OWNER, Role.MANAGER)
-    if not (is_owner or is_manager):
-        raise HTTPException(status_code=403, detail="You can only close your own shift")
-
-    shift_svc.close_shift(
+    _apply_close(
         db,
         shift=shift,
         actual_cash=payload.actual_cash,
         closed_by_user_id=current_user.id,
-        notes=payload.notes,
         close_type="MANUAL",
+        close_reason=None,
+        notes=payload.notes,
     )
 
     db.commit()
@@ -163,7 +197,170 @@ def close_shift(
 
 
 # ===========================================================================
-# GET /active — List all currently open shifts (manager view)
+# POST /{id}/force-close
+# ===========================================================================
+@router.post("/{shift_id}/force-close", response_model=ShiftResponse)
+def force_close_shift(
+    *,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_user),
+    shift_id: UUID,
+    payload: ForceCloseShiftRequest,
+) -> ShiftResponse:
+    if current_user.role not in _MANAGER_ROLES:
+        raise HTTPException(
+            status_code=403,
+            detail="Only owner/manager can force-close another cashier's shift",
+        )
+
+    shift = _lock_shift(db, shift_id, current_user.organization_id)
+    _assert_open(shift)
+
+    close_type = "MANUAL" if shift.user_id == current_user.id else "FORCE"
+
+    before = {
+        "status": shift.status,
+        "expected_cash": str(shift.expected_cash) if shift.expected_cash else None,
+    }
+
+    _apply_close(
+        db,
+        shift=shift,
+        actual_cash=payload.actual_cash,
+        closed_by_user_id=current_user.id,
+        close_type=close_type,
+        close_reason=payload.reason,
+        notes=payload.notes,
+    )
+
+    audit_svc.log_audit(
+        db,
+        action=AuditAction.CASHIER_SHIFT_FORCE_CLOSE,
+        organization_id=current_user.organization_id,
+        actor_user_id=current_user.id,
+        entity_type="cashier_shift",
+        entity_id=str(shift.id),
+        description=f"Force-closed shift for user {shift.user_id}",
+        reason=payload.reason,
+        before=before,
+        after={
+            "status": shift.status,
+            "actual_cash": str(shift.actual_cash),
+            "variance": str(shift.variance) if shift.variance is not None else None,
+            "close_type": shift.close_type,
+        },
+    )
+
+    db.commit()
+    db.refresh(shift)
+    return ShiftResponse.model_validate(shift)
+
+
+# ===========================================================================
+# POST /{id}/reconcile
+# ===========================================================================
+@router.post("/{shift_id}/reconcile", response_model=ShiftResponse)
+def reconcile_shift(
+    *,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_user),
+    shift_id: UUID,
+    payload: ReconcileShiftRequest,
+) -> ShiftResponse:
+    if current_user.role not in _MANAGER_ROLES:
+        raise HTTPException(
+            status_code=403,
+            detail="Only owner/manager can reconcile auto-closed shifts",
+        )
+
+    shift = _lock_shift(db, shift_id, current_user.organization_id)
+    if shift.status != "CLOSED_AUTO_UNRECONCILED":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Shift is {shift.status}, not CLOSED_AUTO_UNRECONCILED",
+        )
+
+    expected = shift.expected_cash or Decimal("0.00")
+    variance = payload.actual_cash - expected
+
+    shift.actual_cash = payload.actual_cash
+    shift.variance = variance
+    shift.closed_by_user_id = current_user.id
+    if payload.notes:
+        shift.notes = ((shift.notes or "") + "\n" + payload.notes).strip()
+
+    shift.status = "CLOSED" if variance == Decimal("0.00") else "PENDING_APPROVAL"
+
+    audit_svc.log_audit(
+        db,
+        action=AuditAction.CASHIER_SHIFT_RECONCILE,
+        organization_id=current_user.organization_id,
+        actor_user_id=current_user.id,
+        entity_type="cashier_shift",
+        entity_id=str(shift.id),
+        description=f"Reconciled auto-closed shift (variance {variance})",
+        before={"status": "CLOSED_AUTO_UNRECONCILED"},
+        after={
+            "status": shift.status,
+            "actual_cash": str(shift.actual_cash),
+            "variance": str(shift.variance),
+        },
+    )
+
+    db.commit()
+    db.refresh(shift)
+    return ShiftResponse.model_validate(shift)
+
+
+# ===========================================================================
+# POST /{id}/approve
+# ===========================================================================
+@router.post("/{shift_id}/approve", response_model=ShiftResponse)
+def approve_shift(
+    *,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_user),
+    shift_id: UUID,
+    payload: ApproveShiftRequest,
+) -> ShiftResponse:
+    if current_user.role not in _MANAGER_ROLES:
+        raise HTTPException(
+            status_code=403,
+            detail="Only owner/manager can approve variance",
+        )
+
+    shift = _lock_shift(db, shift_id, current_user.organization_id)
+    if shift.status != "PENDING_APPROVAL":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Shift is {shift.status}, not PENDING_APPROVAL",
+        )
+
+    shift.status = "CLOSED"
+    shift.approved_by_user_id = current_user.id
+    shift.approved_at = datetime.now(timezone.utc)
+    if payload.notes:
+        shift.approval_notes = payload.notes
+
+    audit_svc.log_audit(
+        db,
+        action=AuditAction.CASHIER_SHIFT_APPROVE,
+        organization_id=current_user.organization_id,
+        actor_user_id=current_user.id,
+        entity_type="cashier_shift",
+        entity_id=str(shift.id),
+        description=f"Approved variance {shift.variance}",
+        before={"status": "PENDING_APPROVAL"},
+        after={"status": "CLOSED", "approved_by_user_id": str(current_user.id)},
+    )
+
+    db.commit()
+    db.refresh(shift)
+    return ShiftResponse.model_validate(shift)
+
+
+# ===========================================================================
+# GET /active
 # ===========================================================================
 @router.get("/active", response_model=list[ShiftResponse])
 def list_active_shifts(
@@ -195,7 +392,7 @@ def list_active_shifts(
 
 
 # ===========================================================================
-# GET /{id} — Single shift detail with live expected cash
+# GET /{id}
 # ===========================================================================
 @router.get("/{shift_id}", response_model=CurrentShiftResponse)
 def get_shift_detail(
@@ -213,12 +410,68 @@ def get_shift_detail(
     if not shift:
         raise HTTPException(status_code=404, detail="Shift not found")
 
-    # Access: shift owner, or manager/owner
-    if shift.user_id != current_user.id and current_user.role not in (Role.OWNER, Role.MANAGER):
+    if shift.user_id != current_user.id and current_user.role not in _MANAGER_ROLES:
         raise HTTPException(status_code=403, detail="Access denied")
 
-    expected = shift_svc.get_shift_expected_cash(db, shift) if shift.status == "OPEN" else None
+    expected = (
+        shift_svc.get_shift_expected_cash(db, shift)
+        if shift.status == "OPEN"
+        else None
+    )
     return CurrentShiftResponse(
         shift=ShiftResponse.model_validate(shift),
         expected_cash=expected,
     )
+
+
+# ===========================================================================
+# Helpers
+# ===========================================================================
+def _lock_shift(db: Session, shift_id: UUID, org_id: UUID) -> CashierShift:
+    shift = db.execute(
+        select(CashierShift)
+        .where(
+            CashierShift.id == shift_id,
+            CashierShift.organization_id == org_id,
+        )
+        .with_for_update()
+    ).scalar_one_or_none()
+    if not shift:
+        raise HTTPException(status_code=404, detail="Shift not found")
+    return shift
+
+
+def _assert_open(shift: CashierShift) -> None:
+    if shift.status != "OPEN":
+        raise HTTPException(status_code=400, detail=f"Shift is {shift.status}")
+
+
+def _apply_close(
+    db: Session,
+    *,
+    shift: CashierShift,
+    actual_cash: Decimal,
+    closed_by_user_id: UUID,
+    close_type: str,
+    close_reason: Optional[str],
+    notes: Optional[str],
+) -> None:
+    """
+    Close path. Sets expected/actual/variance, then decides new status
+    based on variance. verification_mode enforcement ships in Batch 3.
+    """
+    shift_svc.close_shift(
+        db,
+        shift=shift,
+        actual_cash=actual_cash,
+        closed_by_user_id=closed_by_user_id,
+        notes=notes,
+        close_type=close_type,
+    )
+    if close_reason:
+        shift.close_reason = close_reason
+
+    if shift.variance is not None and shift.variance != Decimal("0.00"):
+        shift.status = "PENDING_APPROVAL"
+    else:
+        shift.status = "CLOSED"
