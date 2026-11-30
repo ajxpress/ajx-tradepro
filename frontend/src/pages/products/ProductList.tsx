@@ -1,4 +1,3 @@
-
 import { TableSkeleton } from "@/components/LoadingSkeleton";
 import { api } from "@/lib/api";
 import { useAuthStore } from "@/lib/auth";
@@ -123,7 +122,6 @@ export default function ProductList() {
             key={barcode.id}
             className={`product-barcode-badge ${barcode.is_primary ? "primary" : ""
               }`}
-            key={barcode.id}
             title={barcode.barcode}
           >
             {barcode.is_primary && (
