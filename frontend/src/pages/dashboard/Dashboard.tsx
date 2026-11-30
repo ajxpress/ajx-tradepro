@@ -7,8 +7,8 @@ import {
 import { useAuthStore } from "@/lib/auth";
 import { useCachedFetch } from "@/lib/useCache";
 import { format } from "date-fns";
-import { Link } from "react-router-dom"; // NEW: for client-side routing
-import { api } from "../../lib/api"; // for session fetch
+import { Link } from "react-router-dom";
+import { api } from "../../lib/api";
 
 import {
   AlertTriangle,
@@ -22,17 +22,23 @@ import {
   Globe,
   Lock,
   Package,
+  PieChart,
+  ShieldCheck,
   ShoppingBag,
+  Smartphone,
   Sparkles,
   TrendingUp,
+  UserCheck,
+  Users,
   Wallet,
 } from "lucide-react";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import type { CashierShift } from "../../lib/cashierShifts";
 import "./Dashboard.css";
 
 // ==========================================
-// TYPE DEFINITIONS
+// TYPES
 // ==========================================
 
 type SalesSummary = {
@@ -74,7 +80,6 @@ type TopProduct = {
   gross_profit: string;
 };
 
-// NEW: Types for session dashboard strip
 type LiveSessionSummary = {
   session_id: string;
   session_date: string;
@@ -93,14 +98,32 @@ type LiveSessionSummary = {
   }[];
 };
 
+// Reserved for the Phase 4C-2 endpoints. If they 404 (not yet shipped),
+// the cards fall back to empty state and log to console.debug (not visible
+// to end users). When backend ships, remove the catch swallow and the
+// cards light up automatically.
+type CashierPerf = {
+  user_id: string;
+  full_name: string;
+  orders_count: number;
+  revenue: number;
+};
+
+type MpesaHealth = {
+  total: number;
+  success: number;
+  failed: number;
+  pending: number;
+  reconciliation_required: number;
+};
+
 // ==========================================
-// HELPER FUNCTIONS
+// HELPERS
 // ==========================================
 
 const getGreeting = (date: Date) => {
   const hour = date.getHours();
   const minute = date.getMinutes();
-
   if (hour < 12) return "Good Morning";
   if (hour < 15 || (hour === 15 && minute === 0)) return "Good Afternoon";
   if (hour < 19) return "Good Evening";
@@ -109,9 +132,7 @@ const getGreeting = (date: Date) => {
 
 const getProfileText = (...values: unknown[]): string | null => {
   for (const value of values) {
-    if (typeof value === "string" && value.trim()) {
-      return value.trim();
-    }
+    if (typeof value === "string" && value.trim()) return value.trim();
   }
   return null;
 };
@@ -123,34 +144,22 @@ const getProfileText = (...values: unknown[]): string | null => {
 export default function Dashboard() {
   const { user } = useAuthStore();
 
-  // ==========================================
-  // LIVE CLOCK
-  // ==========================================
-
+  // Live clock
   const [currentTime, setCurrentTime] = useState(() => new Date());
-
   useEffect(() => {
-    const interval = window.setInterval(() => {
-      setCurrentTime(new Date());
-    }, 1000);
+    const interval = window.setInterval(() => setCurrentTime(new Date()), 1000);
     return () => window.clearInterval(interval);
   }, []);
 
-  // ==========================================
-  // USER / BUSINESS / BRANCH INFORMATION
-  // ==========================================
-
+  // User profile
   const profile = (user ?? {}) as Record<string, any>;
-
   const fullName = getProfileText(
     profile.first_name,
     profile.full_name,
     profile.name,
     profile.username
   );
-
   const displayName = fullName ? fullName.split(/\s+/)[0] : "there";
-
   const businessName =
     getProfileText(
       profile.business?.name,
@@ -161,7 +170,6 @@ export default function Dashboard() {
       profile.organization_name,
       profile.company_name
     ) ?? "your business";
-
   const branchName =
     getProfileText(
       profile.branch?.name,
@@ -175,29 +183,22 @@ export default function Dashboard() {
   const formattedTime = format(currentTime, "hh:mm:ss a");
   const formattedDate = format(currentTime, "EEEE, d MMMM yyyy");
 
-  // ==========================================
-  // BRANCH FILTER
-  // ==========================================
-
+  // Branch scope toggle
   const [viewCurrentBranchOnly, setViewCurrentBranchOnly] = useState(
     user?.role !== "OWNER"
   );
-
   const today = new Date();
   const thirtyDaysAgo = new Date();
   thirtyDaysAgo.setDate(today.getDate() - 30);
-
   const fromDate = format(thirtyDaysAgo, "yyyy-MM-dd");
   const toDate = format(today, "yyyy-MM-dd");
-
   const activeBranchId = viewCurrentBranchOnly ? user?.branch_id : null;
   const branchQuery = activeBranchId ? `&branch_id=${activeBranchId}` : "";
   const cacheSuffix = activeBranchId || "all";
 
   // ==========================================
-  // NEW: TODAY'S SESSION STATE
+  // SESSION + SHIFTS STATE
   // ==========================================
-
   const [todaySession, setTodaySession] = useState<{
     id: string;
     status: string;
@@ -206,70 +207,128 @@ export default function Dashboard() {
   const [liveSummary, setLiveSummary] = useState<LiveSessionSummary | null>(null);
   const [sessionLoading, setSessionLoading] = useState(true);
 
-  useEffect(() => {
+  const [activeShifts, setActiveShifts] = useState<CashierShift[]>([]);
+  const [pendingApprovals, setPendingApprovals] = useState<CashierShift[]>([]);
+  const [mpesaHealth, setMpesaHealth] = useState<MpesaHealth | null>(null);
+  const [topCashier, setTopCashier] = useState<CashierPerf | null>(null);
+
+  const fetchSessionData = useCallback(async () => {
     if (!user?.branch_id) {
       setSessionLoading(false);
       return;
     }
     setSessionLoading(true);
-    (async () => {
-      try {
-        const res = await api.get(`/daily-sessions/current?branch_id=${user.branch_id}`);
-        setTodaySession(res.data);
-        if (res.data?.id) {
-          const live = await api.get(`/daily-sessions/${res.data.id}/live-summary`);
-          setLiveSummary(live.data);
-        } else {
-          setLiveSummary(null);
+    try {
+      // Session + live summary
+      const res = await api.get(
+        `/daily-sessions/current?branch_id=${user.branch_id}`
+      );
+      setTodaySession(res.data);
+
+      if (res.data?.id) {
+        const live = await api.get(
+          `/daily-sessions/${res.data.id}/live-summary`
+        );
+        setLiveSummary(live.data);
+
+        // Active shifts (only meaningful when session is open)
+        try {
+          const shiftsRes = await api.get(
+            `/cashier-shifts/active?branch_id=${user.branch_id}`
+          );
+          setActiveShifts(shiftsRes.data);
+        } catch {
+          setActiveShifts([]);
         }
-      } catch {
-        setTodaySession(null);
+
+        // Top cashier today — Phase 4C-2 endpoint, may 404. Silent fallback.
+        try {
+          const perfRes = await api.get(
+            `/reports/cashier-performance?session_id=${res.data.id}`
+          );
+          if (Array.isArray(perfRes.data) && perfRes.data.length > 0) {
+            setTopCashier(perfRes.data[0]);
+          } else {
+            setTopCashier(null);
+          }
+        } catch (err) {
+          // eslint-disable-next-line no-console
+          console.debug("cashier-performance endpoint not available:", err);
+          setTopCashier(null);
+        }
+
+        // M-Pesa health today — Phase 4C-2 endpoint, may 404. Silent fallback.
+        try {
+          const mpRes = await api.get(
+            `/reports/mpesa-attempts-summary?branch_id=${user.branch_id}&from_date=${format(
+              new Date(),
+              "yyyy-MM-dd"
+            )}&to_date=${format(new Date(), "yyyy-MM-dd")}`
+          );
+          setMpesaHealth(mpRes.data);
+        } catch (err) {
+          // eslint-disable-next-line no-console
+          console.debug("mpesa-attempts-summary endpoint not available:", err);
+          setMpesaHealth(null);
+        }
+      } else {
         setLiveSummary(null);
-      } finally {
-        setSessionLoading(false);
+        setActiveShifts([]);
+        setTopCashier(null);
+        setMpesaHealth(null);
       }
-    })();
+
+      // Pending approvals — depends on /cashier-shifts/list (shipped in Batch 3B)
+      try {
+        const paRes = await api.get(
+          `/cashier-shifts/list?branch_id=${user.branch_id}&status=PENDING_APPROVAL`
+        );
+        setPendingApprovals(paRes.data);
+      } catch {
+        setPendingApprovals([]);
+      }
+    } catch {
+      setTodaySession(null);
+      setLiveSummary(null);
+      setActiveShifts([]);
+      setTopCashier(null);
+      setMpesaHealth(null);
+      setPendingApprovals([]);
+    } finally {
+      setSessionLoading(false);
+    }
   }, [user?.branch_id]);
 
-  // ==========================================
-  // DATA FETCHING
-  // ==========================================
+  useEffect(() => {
+    fetchSessionData();
+  }, [fetchSessionData]);
 
-  const {
-    data: summary,
-    isLoading: isSummaryLoading,
-  } = useCachedFetch<SalesSummary>(
-    `dashboard-sales-${cacheSuffix}`,
-    `/reports/sales-summary?from_date=${fromDate}&to_date=${toDate}${branchQuery}`
-  );
+  // ==========================================
+  // DATA FETCHING (unchanged from before)
+  // ==========================================
+  const { data: summary, isLoading: isSummaryLoading } =
+    useCachedFetch<SalesSummary>(
+      `dashboard-sales-${cacheSuffix}`,
+      `/reports/sales-summary?from_date=${fromDate}&to_date=${toDate}${branchQuery}`
+    );
 
-  const {
-    data: lowStockData,
-    isLoading: isLowStockLoading,
-  } = useCachedFetch<LowStockItem[]>(
+  const { data: lowStockData, isLoading: isLowStockLoading } = useCachedFetch<
+    LowStockItem[]
+  >(
     `dashboard-low-stock-${cacheSuffix}`,
     `/reports/low-stock${activeBranchId ? `?branch_id=${activeBranchId}` : ""}`
   );
 
-  const {
-    data: summaryData,
-    isLoading: isPaymentLoading,
-  } = useCachedFetch<any>(
+  const { data: summaryData, isLoading: isPaymentLoading } = useCachedFetch<any>(
     `dashboard-payments-${cacheSuffix}`,
     `/reports/profit-and-loss?from_date=${fromDate}&to_date=${toDate}${branchQuery}`
   );
 
-  const {
-    data: topProductsData,
-    isLoading: isTopProductsLoading,
-  } = useCachedFetch<TopProduct[]>(
-    `dashboard-top-products-${cacheSuffix}`,
-    `/reports/profit-per-product?from_date=${fromDate}&to_date=${toDate}${branchQuery}`
-  );
-
-  // ==========================================
-  // PREPARE DATA
-  // ==========================================
+  const { data: topProductsData, isLoading: isTopProductsLoading } =
+    useCachedFetch<TopProduct[]>(
+      `dashboard-top-products-${cacheSuffix}`,
+      `/reports/profit-per-product?from_date=${fromDate}&to_date=${toDate}${branchQuery}`
+    );
 
   const lowStock = lowStockData ?? [];
   const topProducts = (topProductsData ?? []).slice(0, 5);
@@ -279,10 +338,6 @@ export default function Dashboard() {
     isLowStockLoading ||
     isPaymentLoading ||
     isTopProductsLoading;
-
-  // ==========================================
-  // LOADING STATE
-  // ==========================================
 
   if (isLoading) {
     return (
@@ -298,13 +353,25 @@ export default function Dashboard() {
     );
   }
 
-  // ==========================================
-  // DASHBOARD UI
-  // ==========================================
+  // Channel breakdown donut data — from liveSummary channel expected balances
+  const channelData = liveSummary
+    ? liveSummary.channel_summaries
+      .map((ch) => ({
+        label: `${ch.method}${ch.detail ? ` · ${ch.detail}` : ""}`,
+        value: Number(ch.expected_balance) || 0,
+      }))
+      .filter((c) => c.value > 0)
+    : [];
+  const channelTotal = channelData.reduce((s, c) => s + c.value, 0);
+
+  // Alerts strip visibility
+  const hasAlerts =
+    !todaySession ||
+    pendingApprovals.length > 0 ||
+    (mpesaHealth !== null && mpesaHealth.reconciliation_required > 0);
 
   return (
     <div className="space-y-6 pb-10">
-
       {/* WELCOME SECTION */}
       <section className="dashboard-welcome">
         <div className="dashboard-welcome-content">
@@ -341,97 +408,294 @@ export default function Dashboard() {
         </div>
       </section>
 
-      {/* =====================================
-          TODAY'S SESSION STRIP
-      ===================================== */}
-      {!sessionLoading && (
-        <>
-          {!todaySession ? (
-            // Session NOT open
-            <div className="bg-amber-50 border border-amber-200 rounded-xl p-5 flex items-center justify-between flex-wrap gap-3">
-              <div className="flex items-center gap-3">
-                <div className="p-2 bg-amber-100 rounded-lg">
-                  <Lock size={20} className="text-amber-700" />
-                </div>
-                <div>
-                  <p className="font-bold text-amber-900">
-                    Daily Session Not Open
-                  </p>
-                  <p className="text-sm text-amber-800">
-                    Open a session before accepting sales today.
-                  </p>
-                </div>
+      {/* QUICK ACTIONS BAR */}
+      <div className="flex flex-wrap gap-2">
+        <Link
+          to="/pos"
+          className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg transition-colors"
+        >
+          <ShoppingBag size={14} />
+          New Sale
+        </Link>
+        <Link
+          to="/daily-sessions"
+          className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-bold rounded-lg transition-colors"
+        >
+          <Wallet size={14} />
+          {todaySession ? "Manage Session" : "Open Session"}
+        </Link>
+        <Link
+          to="/daily-sessions"
+          className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-bold rounded-lg transition-colors"
+        >
+          <CalendarDays size={14} />
+          Daily Report
+        </Link>
+      </div>
+
+      {/* ALERTS STRIP */}
+      {hasAlerts && (
+        <div className="space-y-2">
+          {!todaySession && (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center gap-2 text-sm">
+                <Lock size={16} className="text-amber-700" />
+                <span className="font-semibold text-amber-900">
+                  No session open today
+                </span>
+                <span className="text-amber-700 text-xs">— sales are blocked</span>
               </div>
               <Link
                 to="/daily-sessions"
-                className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white font-semibold text-sm rounded-lg transition-colors"
+                className="px-3 py-1 bg-amber-600 hover:bg-amber-700 text-white font-semibold text-xs rounded-md"
               >
                 Open Session
               </Link>
             </div>
-          ) : liveSummary ? (
-            // Session open — show per-channel summary
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm">
-              <div className="px-5 py-3 bg-gradient-to-r from-blue-600 to-blue-500 flex items-center justify-between">
-                <div className="flex items-center gap-2 text-white">
-                  <CheckCircle2 size={18} />
-                  <span className="font-bold text-sm">
-                    Today's Session — Active
-                  </span>
-                  <span className="text-xs text-blue-100 font-medium">
-                    Opened at {format(new Date(), "hh:mm a")}
-                  </span>
-                </div>
-                <Link
-                  to="/daily-sessions"
-                  className="text-xs font-bold text-white bg-white/20 hover:bg-white/30 px-3 py-1.5 rounded-md transition-colors"
-                >
-                  Manage →
-                </Link>
+          )}
+          {pendingApprovals.length > 0 && (
+            <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center gap-2 text-sm">
+                <ShieldCheck size={16} className="text-blue-700" />
+                <span className="font-semibold text-blue-900">
+                  {pendingApprovals.length} shift
+                  {pendingApprovals.length !== 1 ? "s" : ""} awaiting approval
+                </span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 p-4">
-                {liveSummary.channel_summaries.map((ch) => (
-                  <div
-                    key={`${ch.method}-${ch.detail_key}`}
-                    className="p-3 border border-slate-200 rounded-lg bg-slate-50"
-                  >
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="text-xs font-bold text-slate-700 uppercase tracking-wider">
-                        {ch.method} {ch.detail && `· ${ch.detail}`}
-                      </span>
-                      <Wallet size={14} className="text-slate-400" />
-                    </div>
-                    <div className="flex justify-between text-xs text-slate-500 mb-1">
-                      <span>Opening</span>
-                      <span>KES {Number(ch.opening_balance).toLocaleString()}</span>
-                    </div>
-                    <div className="flex justify-between text-xs text-green-700 mb-1">
-                      <span>Received</span>
-                      <span>+ KES {Number(ch.total_received).toLocaleString()}</span>
-                    </div>
-                    {Number(ch.total_refunds) > 0 && (
-                      <div className="flex justify-between text-xs text-red-700 mb-1">
-                        <span>Refunds</span>
-                        <span>- KES {Number(ch.total_refunds).toLocaleString()}</span>
-                      </div>
-                    )}
-                    <div className="flex justify-between items-baseline pt-2 border-t border-slate-200 mt-2">
-                      <span className="text-xs font-semibold text-slate-600">Expected</span>
-                      <span className="font-bold text-blue-700 text-base">
-                        KES {Number(ch.expected_balance).toLocaleString()}
-                      </span>
-                    </div>
-                  </div>
-                ))}
+              <Link
+                to="/daily-sessions"
+                className="px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs rounded-md"
+              >
+                Review
+              </Link>
+            </div>
+          )}
+          {mpesaHealth && mpesaHealth.reconciliation_required > 0 && (
+            <div className="bg-red-50 border border-red-200 rounded-xl p-3 flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center gap-2 text-sm">
+                <AlertTriangle size={16} className="text-red-700" />
+                <span className="font-semibold text-red-900">
+                  {mpesaHealth.reconciliation_required} M-Pesa attempt
+                  {mpesaHealth.reconciliation_required !== 1 ? "s" : ""} need
+                  reconciliation
+                </span>
               </div>
             </div>
-          ) : null}
-        </>
+          )}
+        </div>
       )}
 
-      {/* =====================================
-          HEADER WITH BRANCH SCOPE TOGGLE
-      ===================================== */}
+      {/* SESSION STRIP */}
+      {!sessionLoading && todaySession && liveSummary && (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm">
+          <div className="px-5 py-3 bg-gradient-to-r from-blue-600 to-blue-500 flex items-center justify-between">
+            <div className="flex items-center gap-2 text-white">
+              <CheckCircle2 size={18} />
+              <span className="font-bold text-sm">Today's Session — Active</span>
+              <span className="text-xs text-blue-100 font-medium">
+                Opened at {format(new Date(todaySession.id ? Date.now() : Date.now()), "hh:mm a")}
+              </span>
+            </div>
+            <Link
+              to="/daily-sessions"
+              className="text-xs font-bold text-white bg-white/20 hover:bg-white/30 px-3 py-1.5 rounded-md transition-colors"
+            >
+              Manage →
+            </Link>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 p-4">
+            {liveSummary.channel_summaries.map((ch) => (
+              <div
+                key={`${ch.method}-${ch.detail_key}`}
+                className="p-3 border border-slate-200 rounded-lg bg-slate-50"
+              >
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                    {ch.method} {ch.detail && `· ${ch.detail}`}
+                  </span>
+                  <Wallet size={14} className="text-slate-400" />
+                </div>
+                <div className="flex justify-between text-xs text-slate-500 mb-1">
+                  <span>Opening</span>
+                  <span>KES {Number(ch.opening_balance).toLocaleString()}</span>
+                </div>
+                <div className="flex justify-between text-xs text-green-700 mb-1">
+                  <span>Received</span>
+                  <span>+ KES {Number(ch.total_received).toLocaleString()}</span>
+                </div>
+                {Number(ch.total_refunds) > 0 && (
+                  <div className="flex justify-between text-xs text-red-700 mb-1">
+                    <span>Refunds</span>
+                    <span>- KES {Number(ch.total_refunds).toLocaleString()}</span>
+                  </div>
+                )}
+                <div className="flex justify-between items-baseline pt-2 border-t border-slate-200 mt-2">
+                  <span className="text-xs font-semibold text-slate-600">
+                    Expected
+                  </span>
+                  <span className="font-bold text-blue-700 text-base">
+                    KES {Number(ch.expected_balance).toLocaleString()}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* ACTIVE SHIFTS LIVE STRIP */}
+      {activeShifts.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm">
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-2">
+              <Users size={18} className="text-green-600" />
+              <h3 className="font-bold text-slate-900">
+                Cashiers On Shift ({activeShifts.length})
+              </h3>
+            </div>
+            <Link
+              to="/daily-sessions"
+              className="text-xs font-bold text-blue-600 hover:underline"
+            >
+              Manage →
+            </Link>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {activeShifts.map((s) => (
+              <div
+                key={s.id}
+                className="flex items-center gap-2 bg-green-50 border border-green-200 rounded-lg px-3 py-2"
+              >
+                <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
+                <div className="text-xs">
+                  <div className="font-bold text-green-900">
+                    Cashier {s.id.slice(0, 6)}
+                  </div>
+                  <div className="text-green-700">
+                    Expected: KES {Number(s.expected_cash || 0).toLocaleString()}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* NEW CARDS: TOP CASHIER + MPESA HEALTH + CHANNEL SPLIT */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {/* Top cashier */}
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+          <div className="flex items-center gap-2 mb-3">
+            <div className="p-2 bg-emerald-50 rounded-lg">
+              <UserCheck size={18} className="text-emerald-600" />
+            </div>
+            <h3 className="font-bold text-slate-900 text-sm">Top Cashier Today</h3>
+          </div>
+          {topCashier ? (
+            <>
+              <div className="text-2xl font-bold text-slate-900 mb-1">
+                {topCashier.full_name}
+              </div>
+              <div className="flex items-center justify-between text-sm">
+                <span className="text-slate-500">
+                  {topCashier.orders_count} sales
+                </span>
+                <span className="font-bold text-emerald-600">
+                  KES {Number(topCashier.revenue).toLocaleString()}
+                </span>
+              </div>
+            </>
+          ) : (
+            <p className="text-sm text-slate-500">No cashier activity today.</p>
+          )}
+        </div>
+
+        {/* M-Pesa health */}
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+          <div className="flex items-center gap-2 mb-3">
+            <div className="p-2 bg-green-50 rounded-lg">
+              <Smartphone size={18} className="text-green-600" />
+            </div>
+            <h3 className="font-bold text-slate-900 text-sm">
+              M-Pesa Health (Today)
+            </h3>
+          </div>
+          {mpesaHealth ? (
+            <div className="grid grid-cols-2 gap-2 text-sm">
+              <div>
+                <div className="text-xs text-slate-500">Success</div>
+                <div className="font-bold text-green-700">
+                  {mpesaHealth.success}
+                </div>
+              </div>
+              <div>
+                <div className="text-xs text-slate-500">Failed</div>
+                <div className="font-bold text-red-700">
+                  {mpesaHealth.failed}
+                </div>
+              </div>
+              <div>
+                <div className="text-xs text-slate-500">Pending</div>
+                <div className="font-bold text-amber-700">
+                  {mpesaHealth.pending}
+                </div>
+              </div>
+              <div>
+                <div className="text-xs text-slate-500">Reconcile</div>
+                <div className="font-bold text-red-800">
+                  {mpesaHealth.reconciliation_required}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <p className="text-sm text-slate-500">No M-Pesa activity today.</p>
+          )}
+        </div>
+
+        {/* Channel split bars */}
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+          <div className="flex items-center gap-2 mb-3">
+            <div className="p-2 bg-purple-50 rounded-lg">
+              <PieChart size={18} className="text-purple-600" />
+            </div>
+            <h3 className="font-bold text-slate-900 text-sm">Channel Split</h3>
+          </div>
+          {channelData.length === 0 ? (
+            <p className="text-sm text-slate-500">No session open.</p>
+          ) : (
+            <div className="space-y-2">
+              {channelData.map((ch, i) => {
+                const pct = channelTotal > 0 ? (ch.value / channelTotal) * 100 : 0;
+                const colors = [
+                  "bg-emerald-500",
+                  "bg-blue-500",
+                  "bg-purple-500",
+                  "bg-amber-500",
+                  "bg-pink-500",
+                ];
+                return (
+                  <div key={i}>
+                    <div className="flex justify-between text-xs mb-1">
+                      <span className="text-slate-600 truncate">{ch.label}</span>
+                      <span className="font-bold text-slate-900">
+                        {pct.toFixed(0)}%
+                      </span>
+                    </div>
+                    <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full ${colors[i % colors.length]}`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* BRANCH SCOPE TOGGLE + KPIs */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">
@@ -447,8 +711,8 @@ export default function Dashboard() {
             <button
               onClick={() => setViewCurrentBranchOnly(false)}
               className={`flex items-center gap-2 px-4 py-2 text-sm font-bold rounded-lg transition-all ${!viewCurrentBranchOnly
-                ? "bg-white text-slate-900 shadow-sm"
-                : "text-slate-500 hover:text-slate-700"
+                  ? "bg-white text-slate-900 shadow-sm"
+                  : "text-slate-500 hover:text-slate-700"
                 }`}
             >
               <Globe size={16} />
@@ -457,8 +721,8 @@ export default function Dashboard() {
             <button
               onClick={() => setViewCurrentBranchOnly(true)}
               className={`flex items-center gap-2 px-4 py-2 text-sm font-bold rounded-lg transition-all ${viewCurrentBranchOnly
-                ? "bg-white text-slate-900 shadow-sm"
-                : "text-slate-500 hover:text-slate-700"
+                  ? "bg-white text-slate-900 shadow-sm"
+                  : "text-slate-500 hover:text-slate-700"
                 }`}
             >
               <Building2 size={16} />
@@ -468,7 +732,6 @@ export default function Dashboard() {
         )}
       </div>
 
-      {/* KPI CARDS */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         <div className="bg-gradient-to-br from-slate-900 to-slate-800 p-6 rounded-2xl shadow-lg border border-slate-700 relative overflow-hidden group">
           <div className="absolute top-0 right-0 -mt-4 -mr-4 w-24 h-24 bg-white/5 rounded-full blur-2xl group-hover:bg-white/10 transition-all"></div>
@@ -531,7 +794,7 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {/* MIDDLE ROW */}
+      {/* TOP PRODUCTS + FINANCIAL BREAKDOWN */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
           <div className="px-6 py-5 border-b border-slate-100 flex items-center justify-between">
@@ -539,7 +802,9 @@ export default function Dashboard() {
               <div className="p-2 bg-blue-50 rounded-lg mr-3">
                 <Package className="h-5 w-5 text-blue-600" />
               </div>
-              <h2 className="font-bold text-slate-900 text-lg">Top Selling Products</h2>
+              <h2 className="font-bold text-slate-900 text-lg">
+                Top Selling Products
+              </h2>
             </div>
             <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">
               Last 30 Days
@@ -560,12 +825,12 @@ export default function Dashboard() {
                 >
                   <span
                     className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold mr-4 ${index === 0
-                      ? "bg-amber-100 text-amber-700"
-                      : index === 1
-                        ? "bg-slate-200 text-slate-700"
-                        : index === 2
-                          ? "bg-orange-100 text-orange-700"
-                          : "bg-slate-50 text-slate-500"
+                        ? "bg-amber-100 text-amber-700"
+                        : index === 1
+                          ? "bg-slate-200 text-slate-700"
+                          : index === 2
+                            ? "bg-orange-100 text-orange-700"
+                            : "bg-slate-50 text-slate-500"
                       }`}
                   >
                     {index + 1}
@@ -598,7 +863,9 @@ export default function Dashboard() {
               <div className="p-2 bg-indigo-50 rounded-lg mr-3">
                 <CreditCard className="h-5 w-5 text-indigo-600" />
               </div>
-              <h2 className="font-bold text-slate-900 text-lg">Financial Breakdown</h2>
+              <h2 className="font-bold text-slate-900 text-lg">
+                Financial Breakdown
+              </h2>
             </div>
             <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">
               Last 30 Days

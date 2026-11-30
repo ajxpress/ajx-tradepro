@@ -16,6 +16,10 @@ close_type values:
   MANUAL — cashier closed their own shift
   FORCE  — manager/owner closed another cashier's shift
   AUTO   — midnight scheduler
+
+ROUTE ORDER MATTERS:
+  /active and /list MUST be declared BEFORE /{shift_id}, otherwise FastAPI
+  matches "/list" against the {shift_id} UUID path parameter and returns 422.
 """
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -360,7 +364,7 @@ def approve_shift(
 
 
 # ===========================================================================
-# GET /active
+# GET /active — MUST come before /{shift_id}
 # ===========================================================================
 @router.get("/active", response_model=list[ShiftResponse])
 def list_active_shifts(
@@ -392,7 +396,36 @@ def list_active_shifts(
 
 
 # ===========================================================================
-# GET /{id}
+# GET /list — MUST come before /{shift_id}
+# List shifts by status (for reconciliation + approval queues)
+# ===========================================================================
+@router.get("/list", response_model=list[ShiftResponse])
+def list_shifts_by_status(
+    *,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(require_permission("view_reports")),
+    branch_id: Optional[UUID] = None,
+    status: Optional[str] = None,
+) -> list[ShiftResponse]:
+    target_branch = branch_id or current_user.branch_id
+    branch = db.get(Branch, target_branch) if target_branch else None
+    if not branch or branch.organization_id != current_user.organization_id:
+        raise HTTPException(status_code=404, detail="Branch not found")
+
+    q = select(CashierShift).where(
+        CashierShift.organization_id == current_user.organization_id,
+        CashierShift.branch_id == branch.id,
+    )
+    if status:
+        q = q.where(CashierShift.status == status)
+    q = q.order_by(CashierShift.opened_at.desc()).limit(100)
+
+    shifts = db.execute(q).scalars().all()
+    return [ShiftResponse.model_validate(s) for s in shifts]
+
+
+# ===========================================================================
+# GET /{id} — MUST come AFTER /active and /list
 # ===========================================================================
 @router.get("/{shift_id}", response_model=CurrentShiftResponse)
 def get_shift_detail(

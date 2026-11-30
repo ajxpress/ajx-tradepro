@@ -1,13 +1,18 @@
 import { AlertTriangle, CheckCircle2, Loader2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { extractErrorMessage } from "../lib/api";
-import { closeShift, type CashierShift } from "../lib/cashierShifts";
+import {
+    closeShift,
+    forceCloseShift,
+    type CashierShift,
+} from "../lib/cashierShifts";
 
 interface Props {
     isOpen: boolean;
     onClose: () => void;
     shift: CashierShift;
     expectedCash: string;
+    mode?: "self" | "force";
     onSuccess: () => void;
 }
 
@@ -16,10 +21,12 @@ export default function CloseShiftModal({
     onClose,
     shift,
     expectedCash,
+    mode = "self",
     onSuccess,
 }: Props) {
     const [actualCash, setActualCash] = useState("");
     const [notes, setNotes] = useState("");
+    const [reason, setReason] = useState("");
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
@@ -27,6 +34,7 @@ export default function CloseShiftModal({
         if (isOpen) {
             setActualCash("");
             setNotes("");
+            setReason("");
             setError(null);
         }
     }, [isOpen]);
@@ -36,13 +44,24 @@ export default function CloseShiftModal({
     const expected = Number(expectedCash || 0);
     const actual = Number(actualCash || 0);
     const variance = actualCash === "" ? null : actual - expected;
+    const isForce = mode === "force";
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         setError(null);
+
+        if (isForce && reason.trim().length < 3) {
+            setError("Please provide a reason (at least 3 characters) for the force-close.");
+            return;
+        }
+
         setSubmitting(true);
         try {
-            await closeShift(shift.id, actual, notes || undefined);
+            if (isForce) {
+                await forceCloseShift(shift.id, actual, reason.trim(), notes || undefined);
+            } else {
+                await closeShift(shift.id, actual, notes || undefined);
+            }
             onSuccess();
             onClose();
         } catch (err) {
@@ -57,9 +76,13 @@ export default function CloseShiftModal({
             <div className="bg-white rounded-xl shadow-xl w-full max-w-md">
                 <div className="p-5 border-b border-slate-200 flex items-center justify-between">
                     <div>
-                        <h2 className="text-lg font-bold text-slate-900">Close Shift</h2>
+                        <h2 className="text-lg font-bold text-slate-900">
+                            {isForce ? "Force-Close Cashier Shift" : "Close Shift"}
+                        </h2>
                         <p className="text-xs text-slate-500">
-                            Count your drawer and reconcile
+                            {isForce
+                                ? "Manager action — this will be logged in the audit trail"
+                                : "Count your drawer and reconcile"}
                         </p>
                     </div>
                     <button
@@ -76,6 +99,13 @@ export default function CloseShiftModal({
                         <div className="px-3 py-2 rounded bg-red-50 border border-red-200 text-red-700 text-sm flex items-start gap-2">
                             <AlertTriangle size={16} className="shrink-0 mt-0.5" />
                             <span>{error}</span>
+                        </div>
+                    )}
+
+                    {isForce && (
+                        <div className="px-3 py-2 rounded bg-amber-50 border border-amber-200 text-amber-800 text-xs">
+                            ⚠️ You are closing another cashier's shift. The cashier will see
+                            this in their shift history with your name attached.
                         </div>
                     )}
 
@@ -124,14 +154,35 @@ export default function CloseShiftModal({
                             {variance === 0 ? (
                                 <span>Balanced — no variance.</span>
                             ) : variance > 0 ? (
-                                <span>
-                                    Overage: +KES {variance.toLocaleString()}
-                                </span>
+                                <span>Overage: +KES {variance.toLocaleString()}</span>
                             ) : (
-                                <span>
-                                    Shortage: −KES {Math.abs(variance).toLocaleString()}
-                                </span>
+                                <span>Shortage: −KES {Math.abs(variance).toLocaleString()}</span>
                             )}
+                        </div>
+                    )}
+
+                    {variance !== null && variance !== 0 && (
+                        <div className="rounded-lg bg-amber-50 border border-amber-200 p-3 text-xs text-amber-800">
+                            Non-zero variance will require manager approval before the shift
+                            is fully closed.
+                        </div>
+                    )}
+
+                    {isForce && (
+                        <div>
+                            <label className="block text-sm font-medium text-slate-700 mb-1">
+                                Reason for force-close <span className="text-red-600">*</span>
+                            </label>
+                            <input
+                                type="text"
+                                required
+                                minLength={3}
+                                maxLength={500}
+                                value={reason}
+                                onChange={(e) => setReason(e.target.value)}
+                                placeholder="e.g. Cashier left without closing shift"
+                                className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+                            />
                         </div>
                     )}
 
@@ -162,14 +213,23 @@ export default function CloseShiftModal({
                         type="button"
                         onClick={handleSubmit}
                         disabled={submitting || actualCash === ""}
-                        className="px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50 flex items-center gap-2"
+                        className={`px-4 py-2 text-sm font-medium text-white rounded-lg disabled:opacity-50 flex items-center gap-2 ${isForce
+                                ? "bg-red-600 hover:bg-red-700"
+                                : "bg-blue-600 hover:bg-blue-700"
+                            }`}
                     >
                         {submitting ? (
                             <Loader2 size={16} className="animate-spin" />
                         ) : (
                             <CheckCircle2 size={16} />
                         )}
-                        {submitting ? "Closing…" : "Close Shift"}
+                        {submitting
+                            ? isForce
+                                ? "Force-closing…"
+                                : "Closing…"
+                            : isForce
+                                ? "Force-Close Shift"
+                                : "Close Shift"}
                     </button>
                 </div>
             </div>
