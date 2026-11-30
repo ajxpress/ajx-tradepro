@@ -1,11 +1,24 @@
+
 import { TableSkeleton } from "@/components/LoadingSkeleton";
 import { api } from "@/lib/api";
 import { useAuthStore } from "@/lib/auth";
 import { invalidateCache, useCachedFetch } from "@/lib/useCache";
-import { AlertCircle, Barcode, Package, Plus, Printer, Search, Star } from "lucide-react";
-import { useEffect, useState } from "react";
+import {
+  AlertCircle,
+  Barcode,
+  Boxes,
+  Layers,
+  Package,
+  Plus,
+  Printer,
+  Search,
+  Star,
+  Tag,
+} from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import BarcodeLabelModal from "./BarcodeLabelModal";
 import ProductFormModal from "./ProductFormModal";
+import "./ProductList.css";
 
 export type Product = {
   id: string;
@@ -26,8 +39,14 @@ export default function ProductList() {
   const barcodeMode = user?.barcode_mode === true;
 
   const cacheKey = `products-${user?.branch_id || "no-branch"}-${user?.organization_id || "no-org"}`;
-  const { data: productData, isLoading } = useCachedFetch<Product[]>(cacheKey, "/products");
+
+  const { data: productData, isLoading } = useCachedFetch<Product[]>(
+    cacheKey,
+    "/products"
+  );
+
   const products = productData ?? [];
+
   const [categories, setCategories] = useState<any[]>([]);
   const [search, setSearch] = useState("");
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -35,175 +54,405 @@ export default function ProductList() {
   const [labelProduct, setLabelProduct] = useState<Product | null>(null);
 
   useEffect(() => {
-    api.get("/categories").then((res) => setCategories(res.data));
+    api
+      .get("/categories")
+      .then((res) => setCategories(res.data))
+      .catch((error) => {
+        console.error("Failed to load product categories:", error);
+      });
   }, []);
 
-  const filteredProducts = products.filter(
-    (p) =>
-      p.name.toLowerCase().includes(search.toLowerCase()) ||
-      p.sku.toLowerCase().includes(search.toLowerCase()) ||
-      (p.barcodes || []).some((b) => b.barcode.toLowerCase().includes(search.toLowerCase()))
-  );
+  const filteredProducts = useMemo(() => {
+    const term = search.trim().toLowerCase();
+
+    if (!term) return products;
+
+    return products.filter((product) => {
+      return (
+        product.name.toLowerCase().includes(term) ||
+        product.sku.toLowerCase().includes(term) ||
+        (product.barcodes || []).some((barcode) =>
+          barcode.barcode.toLowerCase().includes(term)
+        )
+      );
+    });
+  }, [products, search]);
+
+  const getCategoryName = (categoryId: string | null) => {
+    if (!categoryId) return null;
+
+    return categories.find((category) => category.id === categoryId)?.name;
+  };
+
+  const formatCost = (cost: string) => {
+    const value = Number(cost);
+
+    return Number.isFinite(value)
+      ? value.toLocaleString("en-KE", {
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 2,
+      })
+      : "0";
+  };
+
+  const openAddModal = () => {
+    setProductToEdit(null);
+    setIsModalOpen(true);
+  };
+
+  const openEditModal = (product: Product) => {
+    setProductToEdit(product);
+    setIsModalOpen(true);
+  };
+
+  const renderBarcodeBadges = (product: Product, compact = false) => {
+    const barcodes = product.barcodes || [];
+
+    if (barcodes.length === 0) {
+      return (
+        <span className="product-missing-barcode">
+          Missing barcode
+        </span>
+      );
+    }
+
+    return (
+      <div className="product-barcode-list">
+        {barcodes.slice(0, compact ? 2 : 3).map((barcode) => (
+          <span
+            key={barcode.id}
+            className={`product-barcode-badge ${barcode.is_primary ? "primary" : ""
+              }`}
+            key={barcode.id}
+            title={barcode.barcode}
+          >
+            {barcode.is_primary && (
+              <Star size={10} fill="currentColor" />
+            )}
+            <Barcode size={12} />
+            {barcode.barcode}
+          </span>
+        ))}
+
+        {barcodes.length > (compact ? 2 : 3) && (
+          <span className="product-barcode-more">
+            +{barcodes.length - (compact ? 2 : 3)} more
+          </span>
+        )}
+      </div>
+    );
+  };
+
+  const renderStock = (product: Product) => {
+    const quantity = Number(product.stock_quantity_base_units) || 0;
+    const isLowStock = quantity < 10;
+
+    return (
+      <span
+        className={`product-stock-badge ${isLowStock ? "low-stock" : "healthy-stock"
+          }`}
+      >
+        {isLowStock && <AlertCircle size={13} />}
+        {quantity.toFixed(2)} {product.base_unit}
+      </span>
+    );
+  };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">Products</h1>
-          <p className="text-sm text-slate-500">
+    <div className="product-list-page">
+      {/* PAGE HEADER */}
+      <div className="product-list-header">
+        <div className="product-list-heading">
+          <h1>Products</h1>
+
+          <p>
             Manage your catalog and pricing tiers.
+
             {barcodeMode && (
-              <span className="ml-2 inline-flex items-center gap-1 text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
-                <Barcode size={11} /> Barcode Mode
+              <span className="product-barcode-mode">
+                <Barcode size={12} />
+                Barcode Mode
               </span>
             )}
           </p>
         </div>
-        <div className="flex space-x-2">
-          <button
-            className="flex items-center justify-center px-4 py-2 bg-blue-600 text-white rounded-md text-sm font-medium hover:bg-blue-700 transition-colors"
-            onClick={() => {
-              setProductToEdit(null);
-              setIsModalOpen(true);
-            }}
-          >
-            <Plus className="h-4 w-4 mr-2" />
-            Add Product
-          </button>
-        </div>
+
+        <button
+          type="button"
+          className="product-add-button"
+          onClick={openAddModal}
+        >
+          <Plus size={18} />
+          <span>Add Product</span>
+        </button>
       </div>
 
-      <div className="relative">
-        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-slate-400" />
+      {/* SEARCH */}
+      <div className="product-search-container">
+        <Search className="product-search-icon" size={19} />
+
         <input
           type="text"
-          placeholder={barcodeMode ? "Search by name, SKU, or barcode..." : "Search by product name or SKU..."}
+          placeholder={
+            barcodeMode
+              ? "Search by name, SKU, or barcode..."
+              : "Search by product name or SKU..."
+          }
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          className="w-full pl-10 pr-4 py-2.5 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+          onChange={(event) => setSearch(event.target.value)}
+          className="product-search-input"
         />
+
+        {search && (
+          <button
+            type="button"
+            className="product-clear-search"
+            onClick={() => setSearch("")}
+            aria-label="Clear search"
+          >
+            Clear
+          </button>
+        )}
       </div>
 
+      {/* LOADING */}
       {isLoading ? (
         <TableSkeleton rows={5} />
       ) : (
-        <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
-          <table className="w-full text-sm text-left">
-            <thead className="bg-slate-50 text-slate-500 font-medium border-b border-slate-200">
-              <tr>
-                <th className="px-6 py-4">Product</th>
-                <th className="px-6 py-4">SKU</th>
-                {barcodeMode && <th className="px-6 py-4">Barcodes</th>}
-                <th className="px-6 py-4">Category</th>
-                <th className="px-6 py-4">Stock</th>
-                <th className="px-6 py-4">Cost</th>
-                <th className="px-6 py-4">Tiers</th>
-                <th className="px-6 py-4 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {filteredProducts.length === 0 ? (
-                <tr>
-                  <td colSpan={barcodeMode ? 8 : 7} className="px-6 py-12 text-center text-slate-500">
-                    <Package className="h-12 w-12 mx-auto text-slate-300 mb-3" />
-                    No products found. Add your first product!
-                  </td>
-                </tr>
-              ) : (
-                filteredProducts.map((product) => {
-                  const isLowStock = Number(product.stock_quantity_base_units) < 10;
-                  const categoryName = categories.find((c) => c.id === product.category_id)?.name;
-                  const barcodes = product.barcodes || [];
-                  const canPrintLabels = barcodeMode && barcodes.length > 0;
+        <>
+          {/* DESKTOP TABLE */}
+          <div className="product-desktop-table">
+            <div className="product-table-scroll">
+              <table className="product-table">
+                <thead>
+                  <tr>
+                    <th>Product</th>
+                    <th>SKU</th>
+                    {barcodeMode && <th>Barcodes</th>}
+                    <th>Category</th>
+                    <th>Stock</th>
+                    <th>Cost</th>
+                    <th>Tiers</th>
+                    <th className="text-right">Actions</th>
+                  </tr>
+                </thead>
 
-                  return (
-                    <tr key={product.id} className="hover:bg-slate-50 transition-colors">
-                      <td className="px-6 py-4">
-                        <div className="font-medium text-slate-900">{product.name}</div>
-                        <div className="text-xs text-slate-500">
-                          Base unit: {product.base_unit}
-                        </div>
-                      </td>
-                      <td className="px-6 py-4 text-slate-600 font-mono text-xs">{product.sku}</td>
-                      {barcodeMode && (
-                        <td className="px-6 py-4">
-                          {barcodes.length > 0 ? (
-                            <div className="flex flex-wrap gap-1">
-                              {barcodes.slice(0, 2).map((b) => (
-                                <span
-                                  key={b.id}
-                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono ${b.is_primary
-                                      ? "bg-emerald-100 text-emerald-800 border border-emerald-300"
-                                      : "bg-slate-100 text-slate-700"
-                                    }`}
-                                >
-                                  {b.is_primary && <Star size={8} fill="currentColor" />}
-                                  <Barcode size={9} />
-                                  {b.barcode}
-                                </span>
-                              ))}
-                              {barcodes.length > 2 && (
-                                <span className="text-[10px] text-slate-500 font-semibold">
-                                  +{barcodes.length - 2}
-                                </span>
-                              )}
-                            </div>
-                          ) : (
-                            <span className="text-xs text-red-500 font-medium">Missing ⚠</span>
-                          )}
-                        </td>
-                      )}
-                      <td className="px-6 py-4 text-slate-600">
-                        {categoryName ? (
-                          categoryName
-                        ) : categories.length > 0 ? (
-                          <span className="text-slate-400 italic text-xs">—</span>
-                        ) : null}
-                      </td>
-                      <td className="px-6 py-4">
-                        <div className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium ${isLowStock ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700'}`}>
-                          {isLowStock && <AlertCircle className="w-3 h-3 mr-1" />}
-                          {Number(product.stock_quantity_base_units).toFixed(2)} {product.base_unit}
-                        </div>
-                      </td>
-                      <td className="px-6 py-4 text-slate-600">
-                        KES {Number(product.buying_cost_per_unit).toLocaleString()}
-                      </td>
-                      <td className="px-6 py-4 text-slate-600">
-                        {product.price_tiers.length} tier{product.price_tiers.length !== 1 ? 's' : ''}
-                      </td>
-                      <td className="px-6 py-4 text-right">
-                        <div className="flex items-center justify-end gap-3">
-                          {canPrintLabels && (
-                            <button
-                              onClick={() => setLabelProduct(product)}
-                              className="text-slate-600 hover:text-slate-900 font-medium text-sm inline-flex items-center gap-1"
-                              title="Print barcode labels"
-                            >
-                              <Printer className="h-3.5 w-3.5" />
-                              Labels
-                            </button>
-                          )}
-                          <button
-                            onClick={() => {
-                              setProductToEdit(product);
-                              setIsModalOpen(true);
-                            }}
-                            className="text-blue-600 hover:text-blue-800 font-medium text-sm"
-                          >
-                            Edit
-                          </button>
-                        </div>
+                <tbody>
+                  {filteredProducts.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={barcodeMode ? 8 : 7}
+                        className="product-empty-cell"
+                      >
+                        <Package size={42} />
+                        <strong>No products found</strong>
+                        <span>
+                          {search
+                            ? "Try a different search term."
+                            : "Add your first product to get started."}
+                        </span>
                       </td>
                     </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+                  ) : (
+                    filteredProducts.map((product) => {
+                      const categoryName = getCategoryName(
+                        product.category_id
+                      );
+
+                      const barcodes = product.barcodes || [];
+
+                      return (
+                        <tr key={product.id}>
+                          <td>
+                            <div className="product-table-name">
+                              {product.name}
+                            </div>
+                            <div className="product-table-subtitle">
+                              Base unit: {product.base_unit}
+                            </div>
+                          </td>
+
+                          <td className="product-table-sku">
+                            {product.sku}
+                          </td>
+
+                          {barcodeMode && (
+                            <td>
+                              {renderBarcodeBadges(product)}
+                            </td>
+                          )}
+
+                          <td className="product-table-muted">
+                            {categoryName || "—"}
+                          </td>
+
+                          <td>{renderStock(product)}</td>
+
+                          <td className="product-table-cost">
+                            KES {formatCost(product.buying_cost_per_unit)}
+                          </td>
+
+                          <td className="product-table-muted">
+                            {(product.price_tiers || []).length} tier
+                            {(product.price_tiers || []).length !== 1
+                              ? "s"
+                              : ""}
+                          </td>
+
+                          <td>
+                            <div className="product-table-actions">
+                              {barcodeMode && barcodes.length > 0 && (
+                                <button
+                                  type="button"
+                                  className="product-label-action"
+                                  onClick={() => setLabelProduct(product)}
+                                  title="Print barcode labels"
+                                >
+                                  <Printer size={15} />
+                                  Labels
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                className="product-edit-action"
+                                onClick={() => openEditModal(product)}
+                              >
+                                Edit
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* MOBILE PRODUCT CARDS */}
+          <div className="product-mobile-list">
+            {filteredProducts.length === 0 ? (
+              <div className="product-mobile-empty">
+                <Package size={44} />
+                <strong>No products found</strong>
+                <span>
+                  {search
+                    ? "Try searching with another name, SKU or barcode."
+                    : "Add your first product to get started."}
+                </span>
+              </div>
+            ) : (
+              filteredProducts.map((product) => {
+                const categoryName = getCategoryName(product.category_id);
+                const barcodes = product.barcodes || [];
+                const tiers = product.price_tiers || [];
+
+                return (
+                  <article
+                    className="product-mobile-card"
+                    key={product.id}
+                  >
+                    {/* CARD TOP */}
+                    <div className="product-mobile-card-top">
+                      <div className="product-mobile-identity">
+                        <div className="product-mobile-icon">
+                          <Package size={21} />
+                        </div>
+
+                        <div className="product-mobile-name-area">
+                          <h3>{product.name}</h3>
+                          <span className="product-mobile-sku">
+                            SKU: {product.sku}
+                          </span>
+                        </div>
+                      </div>
+
+                      {renderStock(product)}
+                    </div>
+
+                    {/* PRODUCT INFORMATION */}
+                    <div className="product-mobile-details">
+                      <div className="product-mobile-detail">
+                        <span>
+                          <Tag size={13} />
+                          Category
+                        </span>
+                        <strong>{categoryName || "Uncategorized"}</strong>
+                      </div>
+
+                      <div className="product-mobile-detail">
+                        <span>
+                          <Boxes size={13} />
+                          Base unit
+                        </span>
+                        <strong>{product.base_unit}</strong>
+                      </div>
+
+                      <div className="product-mobile-detail">
+                        <span>
+                          <Package size={13} />
+                          Buying cost
+                        </span>
+                        <strong>
+                          KES {formatCost(product.buying_cost_per_unit)}
+                        </strong>
+                      </div>
+
+                      <div className="product-mobile-detail">
+                        <span>
+                          <Layers size={13} />
+                          Pricing tiers
+                        </span>
+                        <strong>
+                          {tiers.length} tier{tiers.length !== 1 ? "s" : ""}
+                        </strong>
+                      </div>
+                    </div>
+
+                    {/* BARCODE INFORMATION */}
+                    {barcodeMode && (
+                      <div className="product-mobile-barcode-section">
+                        <span className="product-mobile-section-label">
+                          <Barcode size={14} />
+                          Barcodes
+                        </span>
+
+                        {renderBarcodeBadges(product, true)}
+                      </div>
+                    )}
+
+                    {/* ACTIONS */}
+                    <div className="product-mobile-actions">
+                      <button
+                        type="button"
+                        className="product-mobile-edit"
+                        onClick={() => openEditModal(product)}
+                      >
+                        Edit Product
+                      </button>
+
+                      {barcodeMode && barcodes.length > 0 && (
+                        <button
+                          type="button"
+                          className="product-mobile-print"
+                          onClick={() => setLabelProduct(product)}
+                        >
+                          <Printer size={16} />
+                          Print Labels
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })
+            )}
+          </div>
+        </>
       )}
 
+      {/* PRODUCT FORM MODAL */}
       <ProductFormModal
         isOpen={isModalOpen}
         onClose={() => {
@@ -216,6 +465,7 @@ export default function ProductList() {
         barcodeMode={barcodeMode}
       />
 
+      {/* BARCODE LABEL MODAL */}
       <BarcodeLabelModal
         isOpen={!!labelProduct}
         onClose={() => setLabelProduct(null)}

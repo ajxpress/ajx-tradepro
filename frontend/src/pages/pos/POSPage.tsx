@@ -1,6 +1,6 @@
 import { useAuthStore } from "@/lib/auth";
 import { invalidateCache, useCachedFetch } from "@/lib/useCache";
-import { AlertCircle, Barcode, Lock, LogOut, Search, ShoppingCart, Trash2, Wallet } from "lucide-react";
+import { AlertCircle, Barcode, Lock, LogOut, Search, ShoppingCart, Trash2, Wallet, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import CloseShiftModal from "../../components/CloseShiftModal";
 import OpenShiftModal from "../../components/OpenShiftModal";
@@ -119,6 +119,7 @@ export default function POSPage() {
   const products = productData ?? [];
   const [search, setSearch] = useState("");
   const [cart, setCart] = useState<CartLine[]>([]);
+  const [isMobileCartOpen, setIsMobileCartOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [scanSuccess, setScanSuccess] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -295,6 +296,7 @@ export default function POSPage() {
       ]);
     }
     setSearch("");
+    setIsMobileCartOpen(false);
     searchInputRef.current?.focus();
   };
 
@@ -432,6 +434,7 @@ export default function POSPage() {
         }))
       });
       setCart([]);
+      setIsMobileCartOpen(false);
       setHeldCount((c) => c + 1);
     } catch (err: any) {
       setError(extractErrorMessage(err, "Failed to hold order"));
@@ -470,6 +473,7 @@ export default function POSPage() {
       setShowOpenShiftModal(true);
       return;
     }
+    setIsMobileCartOpen(false);
     setIsCheckoutOpen(true);
   };
 
@@ -585,13 +589,38 @@ export default function POSPage() {
           </div>
         </div>
 
-        <div className="ajx-pos-cart">
+        <button
+          type="button"
+          className="ajx-pos-mobile-cart-trigger"
+          onClick={() => setIsMobileCartOpen(true)}
+          aria-label={`Open cart with ${cart.length} items`}
+        >
+          <span className="ajx-pos-mobile-cart-trigger-icon">
+            <ShoppingCart size={20} />
+            {cart.length > 0 && <span className="ajx-pos-mobile-cart-count">{cart.length}</span>}
+          </span>
+          <span className="ajx-pos-mobile-cart-label">
+            {cart.length === 0 ? "View cart" : `${cart.length} item${cart.length !== 1 ? "s" : ""}`}
+          </span>
+          <strong>KES {total.toLocaleString(undefined, { minimumFractionDigits: 2 })}</strong>
+        </button>
+
+        {isMobileCartOpen && (
+          <button
+            type="button"
+            className="ajx-pos-cart-backdrop"
+            aria-label="Close cart"
+            onClick={() => setIsMobileCartOpen(false)}
+          />
+        )}
+
+        <div className={`ajx-pos-cart ${isMobileCartOpen ? "is-mobile-open" : ""}`}>
           {/* Shift Status Bar */}
           {!shiftLoading && activeSession && (
             <div
               className={`px-4 py-2 border-b flex items-center justify-between text-xs font-medium ${currentShift
-                  ? "bg-green-50 border-green-200 text-green-800"
-                  : "bg-amber-50 border-amber-200 text-amber-800"
+                ? "bg-green-50 border-green-200 text-green-800"
+                : "bg-amber-50 border-amber-200 text-amber-800"
                 }`}
             >
               {currentShift ? (
@@ -633,6 +662,14 @@ export default function POSPage() {
               <ShoppingCart size={20} color="#2563eb" />
               Cart ({cart.length})
             </div>
+            <button
+              type="button"
+              className="ajx-pos-cart-mobile-close"
+              onClick={() => setIsMobileCartOpen(false)}
+              aria-label="Close cart"
+            >
+              <X size={21} />
+            </button>
             {cart.length > 0 && (
               <button
                 className="ajx-pos-cart-clear"
@@ -805,6 +842,7 @@ export default function POSPage() {
         onClose={() => setIsCheckoutOpen(false)}
         onSuccess={() => {
           setCart([]);
+          setIsMobileCartOpen(false);
           setActiveHoldId(null);
           refreshShift(); // refresh expected cash after sale
           invalidateCache(`products-${user?.branch_id || "no-branch"}-${user?.organization_id || "no-org"}`);
@@ -845,6 +883,7 @@ export default function POSPage() {
           });
 
           setCart(restoredCart);
+          setIsMobileCartOpen(false);
           setActiveHoldId(heldOrder.order_id);
           setIsHeldDrawerOpen(false);
           setHeldCount((c) => Math.max(0, c - 1));

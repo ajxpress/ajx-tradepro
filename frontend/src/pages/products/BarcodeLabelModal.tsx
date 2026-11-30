@@ -1,12 +1,18 @@
+
 import { generateEAN13SVG } from "@/lib/barcodeGenerator";
-import { Printer, Star, X } from "lucide-react";
+import { Barcode, Printer, Star, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import "./BarcodeLabelModal.css";
 
 type Product = {
     id: string;
     name: string;
     sku: string;
-    barcodes?: { id: string; barcode: string; is_primary?: boolean }[];
+    barcodes?: {
+        id: string;
+        barcode: string;
+        is_primary?: boolean;
+    }[];
 };
 
 interface BarcodeLabelModalProps {
@@ -43,9 +49,10 @@ export default function BarcodeLabelModal({
 
     useEffect(() => {
         if (isOpen && product) {
-            // Prefer the primary barcode, fall back to first
             const primary = product.barcodes?.find((b) => b.is_primary);
-            const firstBarcode = primary?.barcode || product.barcodes?.[0]?.barcode || "";
+            const firstBarcode =
+                primary?.barcode || product.barcodes?.[0]?.barcode || "";
+
             setSelectedBarcode(firstBarcode);
             setQuantity(30);
             setLabelSize("small");
@@ -56,35 +63,63 @@ export default function BarcodeLabelModal({
         }
     }, [isOpen, product]);
 
+    useEffect(() => {
+        if (!isOpen) return;
+
+        const handleEscape = (event: KeyboardEvent) => {
+            if (event.key === "Escape") {
+                onClose();
+            }
+        };
+
+        window.addEventListener("keydown", handleEscape);
+
+        return () => {
+            window.removeEventListener("keydown", handleEscape);
+        };
+    }, [isOpen, onClose]);
+
     if (!isOpen || !product) return null;
 
-    if (!product.barcodes || product.barcodes.length === 0) {
+    const barcodes = product.barcodes || [];
+
+    if (barcodes.length === 0) {
         return (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-                <div className="bg-white rounded-xl shadow-xl w-full max-w-md p-6">
-                    <div className="flex justify-between items-start mb-4">
-                        <h2 className="text-lg font-bold text-slate-900">
-                            No Barcodes Found
-                        </h2>
+            <div className="barcode-modal-screen">
+                <div className="barcode-empty-modal">
+                    <div className="barcode-modal-header">
+                        <div>
+                            <h2>No Barcodes Found</h2>
+                            <p>{product.name}</p>
+                        </div>
+
                         <button
+                            type="button"
                             onClick={onClose}
-                            className="p-1 text-slate-400 hover:text-slate-700"
+                            className="barcode-close-button"
+                            aria-label="Close modal"
                         >
                             <X size={20} />
                         </button>
                     </div>
 
-                    <p className="text-sm text-slate-600 mb-4">
-                        This product doesn't have any barcodes yet.
-                        Edit the product to add one first.
-                    </p>
+                    <div className="barcode-empty-content">
+                        <Barcode size={42} />
+                        <p>
+                            This product doesn't have any barcodes yet.
+                            Edit the product to add one first.
+                        </p>
+                    </div>
 
-                    <button
-                        onClick={onClose}
-                        className="w-full py-2 bg-blue-600 text-white rounded-lg text-sm font-bold hover:bg-blue-700"
-                    >
-                        Close
-                    </button>
+                    <div className="barcode-empty-footer">
+                        <button
+                            type="button"
+                            onClick={onClose}
+                            className="barcode-primary-button"
+                        >
+                            Close
+                        </button>
+                    </div>
                 </div>
             </div>
         );
@@ -101,10 +136,36 @@ export default function BarcodeLabelModal({
         )
         : "";
 
-    const handlePrint = () => {
-        const printContent = printRef.current;
+    const selectedBarcodeData = barcodes.find(
+        (barcode) => barcode.barcode === selectedBarcode
+    );
 
-        if (!printContent || !selectedBarcode) {
+    const safeQuantity = Math.max(1, Math.min(200, quantity));
+
+    const displayProductName =
+        product.name.length > 22
+            ? product.name.substring(0, 22) + "…"
+            : product.name;
+
+    const handleQuantityChange = (
+        event: React.ChangeEvent<HTMLInputElement>
+    ) => {
+        const value = event.target.value;
+
+        if (value === "") {
+            setQuantity(1);
+            return;
+        }
+
+        const parsed = parseInt(value, 10);
+
+        if (!Number.isNaN(parsed)) {
+            setQuantity(Math.max(1, Math.min(200, parsed)));
+        }
+    };
+
+    const handlePrint = () => {
+        if (!printRef.current || !selectedBarcode || !barcodeSvg) {
             alert("Please select a valid barcode before printing.");
             return;
         }
@@ -114,196 +175,217 @@ export default function BarcodeLabelModal({
 
     return (
         <>
-            <style>{`
-                .barcode-print-document {
-                    display: none;
-                }
+            {/* PRINT STYLES */}
+            <style>
+                {`
+          .barcode-print-document {
+            display: none;
+          }
 
-                @media print {
-                    @page {
-                        size: A4 portrait;
-                        margin: 8mm;
-                    }
+          @media print {
+            @page {
+              size: A4 portrait;
+              margin: 8mm;
+            }
 
-                    html,
-                    body {
-                        width: 100% !important;
-                        height: auto !important;
-                        min-height: 0 !important;
-                        margin: 0 !important;
-                        padding: 0 !important;
-                        background: white !important;
-                        overflow: visible !important;
-                    }
+            html,
+            body {
+              width: 100% !important;
+              height: auto !important;
+              min-height: 0 !important;
+              margin: 0 !important;
+              padding: 0 !important;
+              background: white !important;
+              overflow: visible !important;
+            }
 
-                    body * {
-                        visibility: hidden !important;
-                    }
+            body * {
+              visibility: hidden !important;
+            }
 
-                    .barcode-modal-screen {
-                        display: none !important;
-                    }
+            .barcode-modal-screen {
+              display: none !important;
+            }
 
-                    .barcode-print-document,
-                    .barcode-print-document * {
-                        visibility: visible !important;
-                    }
+            .barcode-print-document,
+            .barcode-print-document * {
+              visibility: visible !important;
+            }
 
-                    .barcode-print-document {
-                        display: grid !important;
-                        position: absolute !important;
-                        left: 0 !important;
-                        top: 0 !important;
-                        width: 100% !important;
-                        height: auto !important;
-                        padding: 0 !important;
-                        margin: 0 !important;
-                        background: white !important;
-                        overflow: visible !important;
-                        grid-template-columns: repeat(
-                            auto-fill,
-                            ${size.w}mm
-                        ) !important;
-                        justify-content: start !important;
-                        align-content: start !important;
-                        gap: 2mm !important;
-                    }
+            .barcode-print-document {
+              display: grid !important;
+              position: absolute !important;
+              left: 0 !important;
+              top: 0 !important;
+              width: 100% !important;
+              height: auto !important;
+              padding: 0 !important;
+              margin: 0 !important;
+              background: white !important;
+              overflow: visible !important;
+              grid-template-columns: repeat(
+                auto-fill,
+                ${size.w}mm
+              ) !important;
+              justify-content: start !important;
+              align-content: start !important;
+              gap: 2mm !important;
+            }
 
-                    .barcode-print-label {
-                        display: flex !important;
-                        flex-direction: column !important;
-                        align-items: center !important;
-                        justify-content: center !important;
-                        width: ${size.w}mm !important;
-                        height: ${size.h}mm !important;
-                        box-sizing: border-box !important;
-                        padding: 1mm !important;
-                        margin: 0 !important;
-                        overflow: hidden !important;
-                        background: white !important;
-                        border: 0.2mm solid #ccc !important;
-                        border-radius: 0 !important;
-                        break-inside: avoid !important;
-                        page-break-inside: avoid !important;
-                        color: black !important;
-                    }
+            .barcode-print-label {
+              display: flex !important;
+              flex-direction: column !important;
+              align-items: center !important;
+              justify-content: center !important;
+              width: ${size.w}mm !important;
+              height: ${size.h}mm !important;
+              box-sizing: border-box !important;
+              padding: 1mm !important;
+              margin: 0 !important;
+              overflow: hidden !important;
+              background: white !important;
+              border: 0.2mm solid #ccc !important;
+              border-radius: 0 !important;
+              break-inside: avoid !important;
+              page-break-inside: avoid !important;
+              color: black !important;
+            }
 
-                    .barcode-print-label svg {
-                        display: block !important;
-                        max-width: 100% !important;
-                        height: auto !important;
-                    }
+            .barcode-print-label svg {
+              display: block !important;
+              max-width: 100% !important;
+              height: auto !important;
+            }
 
-                    .barcode-print-name {
-                        font-size: 2.2mm !important;
-                        line-height: 1.1 !important;
-                        text-align: center !important;
-                        font-weight: 600 !important;
-                        color: black !important;
-                    }
+            .barcode-print-name {
+              font-size: 2.2mm !important;
+              line-height: 1.1 !important;
+              text-align: center !important;
+              font-weight: 600 !important;
+              color: black !important;
+            }
 
-                    .barcode-print-price {
-                        font-size: 2.2mm !important;
-                        line-height: 1.1 !important;
-                        font-weight: bold !important;
-                        color: black !important;
-                    }
+            .barcode-print-price {
+              font-size: 2.2mm !important;
+              line-height: 1.1 !important;
+              font-weight: bold !important;
+              color: black !important;
+            }
 
-                    * {
-                        -webkit-print-color-adjust: exact !important;
-                        print-color-adjust: exact !important;
-                    }
-                }
-            `}</style>
+            * {
+              -webkit-print-color-adjust: exact !important;
+              print-color-adjust: exact !important;
+            }
+          }
+        `}
+            </style>
 
             {/* SCREEN MODAL */}
-            <div className="barcode-modal-screen fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-                <div className="bg-white rounded-xl shadow-xl w-full max-w-5xl max-h-[90vh] flex flex-col">
+            <div
+                className="barcode-modal-screen"
+                onMouseDown={(event) => {
+                    if (event.target === event.currentTarget) {
+                        onClose();
+                    }
+                }}
+            >
+                <div
+                    className="barcode-modal-dialog"
+                    onMouseDown={(event) => event.stopPropagation()}
+                >
+                    {/* HEADER */}
+                    <div className="barcode-modal-header">
+                        <div className="barcode-modal-heading">
+                            <div className="barcode-heading-icon">
+                                <Barcode size={20} />
+                            </div>
 
-                    <div className="p-4 border-b border-slate-200 flex justify-between items-center">
-                        <div>
-                            <h2 className="text-lg font-bold text-slate-900">
-                                Print Barcode Labels
-                            </h2>
-                            <p className="text-xs text-slate-500">
-                                {product.name} · {product.sku}
-                            </p>
+                            <div>
+                                <h2>Print Barcode Labels</h2>
+                                <p>
+                                    {product.name} · {product.sku}
+                                </p>
+                            </div>
                         </div>
 
                         <button
+                            type="button"
                             onClick={onClose}
-                            className="p-1 text-slate-400 hover:text-slate-700"
+                            className="barcode-close-button"
+                            aria-label="Close modal"
                         >
                             <X size={20} />
                         </button>
                     </div>
 
-                    <div className="flex-1 flex overflow-hidden">
-                        <div className="w-80 shrink-0 border-r border-slate-200 p-4 space-y-4 overflow-y-auto">
-                            <div>
-                                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
+                    {/* MAIN CONTENT */}
+                    <div className="barcode-modal-body">
+                        {/* SETTINGS */}
+                        <aside className="barcode-settings-panel">
+                            <div className="barcode-setting-group">
+                                <label htmlFor="barcode-select">
                                     Barcode
                                 </label>
 
                                 <select
+                                    id="barcode-select"
                                     value={selectedBarcode}
-                                    onChange={(e) => setSelectedBarcode(e.target.value)}
-                                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-mono"
+                                    onChange={(event) =>
+                                        setSelectedBarcode(event.target.value)
+                                    }
+                                    className="barcode-form-control barcode-monospace"
                                 >
-                                    {product.barcodes.map((b) => (
-                                        <option key={b.id} value={b.barcode}>
-                                            {b.barcode}{b.is_primary ? "  (Primary)" : ""}
+                                    {barcodes.map((barcode) => (
+                                        <option
+                                            key={barcode.id}
+                                            value={barcode.barcode}
+                                        >
+                                            {barcode.barcode}
+                                            {barcode.is_primary ? " (Primary)" : ""}
                                         </option>
                                     ))}
                                 </select>
 
-                                {product.barcodes.find((b) => b.barcode === selectedBarcode)?.is_primary && (
-                                    <p className="text-[10px] text-emerald-600 font-semibold mt-1 flex items-center gap-1">
-                                        <Star size={10} fill="currentColor" /> Primary barcode — printed on labels
+                                {selectedBarcodeData?.is_primary && (
+                                    <p className="barcode-primary-note">
+                                        <Star size={11} fill="currentColor" />
+                                        Primary barcode selected
                                     </p>
                                 )}
                             </div>
 
-                            <div>
-                                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
+                            <div className="barcode-setting-group">
+                                <label htmlFor="barcode-quantity">
                                     Number of Labels
                                 </label>
 
                                 <input
+                                    id="barcode-quantity"
                                     type="number"
                                     min={1}
                                     max={200}
                                     value={quantity}
-                                    onChange={(e) =>
-                                        setQuantity(
-                                            Math.max(
-                                                1,
-                                                Math.min(
-                                                    200,
-                                                    parseInt(e.target.value) || 1
-                                                )
-                                            )
-                                        )
-                                    }
-                                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                                    onChange={handleQuantityChange}
+                                    className="barcode-form-control"
                                 />
 
-                                <p className="text-[10px] text-slate-500 mt-1">
+                                <p className="barcode-field-help">
                                     Maximum 200 labels per print.
                                 </p>
                             </div>
 
-                            <div>
-                                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
+                            <div className="barcode-setting-group">
+                                <label htmlFor="barcode-size">
                                     Label Size
                                 </label>
 
                                 <select
+                                    id="barcode-size"
                                     value={labelSize}
-                                    onChange={(e) =>
-                                        setLabelSize(e.target.value as LabelSize)
+                                    onChange={(event) =>
+                                        setLabelSize(event.target.value as LabelSize)
                                     }
-                                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                                    className="barcode-form-control"
                                 >
                                     {(Object.keys(LABEL_SIZES) as LabelSize[]).map(
                                         (key) => (
@@ -315,160 +397,153 @@ export default function BarcodeLabelModal({
                                 </select>
                             </div>
 
-                            <div className="space-y-2">
-                                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
-                                    Show on Label
-                                </label>
+                            <div className="barcode-setting-group">
+                                <label>Show on Label</label>
 
-                                <label className="flex items-center gap-2 text-sm">
-                                    <input
-                                        type="checkbox"
-                                        checked={showText}
-                                        onChange={(e) =>
-                                            setShowText(e.target.checked)
-                                        }
-                                    />
-                                    Barcode digits
-                                </label>
+                                <div className="barcode-checkbox-list">
+                                    <label className="barcode-checkbox-option">
+                                        <input
+                                            type="checkbox"
+                                            checked={showText}
+                                            onChange={(event) =>
+                                                setShowText(event.target.checked)
+                                            }
+                                        />
+                                        <span>Barcode digits</span>
+                                    </label>
 
-                                <label className="flex items-center gap-2 text-sm">
-                                    <input
-                                        type="checkbox"
-                                        checked={showName}
-                                        onChange={(e) =>
-                                            setShowName(e.target.checked)
-                                        }
-                                    />
-                                    Product name
-                                </label>
+                                    <label className="barcode-checkbox-option">
+                                        <input
+                                            type="checkbox"
+                                            checked={showName}
+                                            onChange={(event) =>
+                                                setShowName(event.target.checked)
+                                            }
+                                        />
+                                        <span>Product name</span>
+                                    </label>
 
-                                <label className="flex items-center gap-2 text-sm">
-                                    <input
-                                        type="checkbox"
-                                        checked={showPrice}
-                                        onChange={(e) =>
-                                            setShowPrice(e.target.checked)
-                                        }
-                                    />
-                                    Price
-                                </label>
+                                    <label className="barcode-checkbox-option">
+                                        <input
+                                            type="checkbox"
+                                            checked={showPrice}
+                                            onChange={(event) =>
+                                                setShowPrice(event.target.checked)
+                                            }
+                                        />
+                                        <span>Price</span>
+                                    </label>
+                                </div>
 
                                 {showPrice && (
                                     <input
                                         type="text"
                                         value={price}
-                                        onChange={(e) =>
-                                            setPrice(e.target.value)
-                                        }
+                                        onChange={(event) => setPrice(event.target.value)}
                                         placeholder="e.g. KES 70.00"
-                                        className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+                                        className="barcode-form-control barcode-price-input"
                                     />
                                 )}
                             </div>
-                        </div>
+                        </aside>
 
-                        <div className="flex-1 overflow-y-auto p-4 bg-slate-100">
-                            <div className="mb-2 text-xs text-slate-500 text-center">
-                                Preview — {quantity} label
-                                {quantity !== 1 ? "s" : ""} will print
+                        {/* PREVIEW */}
+                        <section className="barcode-preview-panel">
+                            <div className="barcode-preview-heading">
+                                <div>
+                                    <h3>Label Preview</h3>
+                                    <p>
+                                        {safeQuantity} label
+                                        {safeQuantity !== 1 ? "s" : ""} will print
+                                    </p>
+                                </div>
+
+                                <span className="barcode-preview-size">
+                                    {size.w} × {size.h} mm
+                                </span>
                             </div>
 
-                            <div
-                                className="grid gap-2 mx-auto"
-                                style={{
-                                    gridTemplateColumns: `repeat(auto-fill, ${size.w + 2}mm)`,
-                                    justifyContent: "center",
-                                }}
-                            >
-                                {Array.from({
-                                    length: Math.min(quantity, 200),
-                                }).map((_, i) => (
-                                    <div
-                                        key={i}
-                                        className="bg-white border border-slate-300 rounded-sm flex flex-col items-center justify-center overflow-hidden"
-                                        style={{
-                                            width: `${size.w}mm`,
-                                            height: `${size.h}mm`,
-                                            padding: "1mm",
-                                        }}
-                                    >
-                                        {showName && (
-                                            <div
-                                                className="text-center font-semibold"
-                                                style={{
-                                                    fontSize: "2.2mm",
-                                                    lineHeight: 1.1,
-                                                    marginBottom: "0.3mm",
-                                                }}
-                                            >
-                                                {product.name.length > 22
-                                                    ? product.name.substring(0, 22) + "…"
-                                                    : product.name}
-                                            </div>
-                                        )}
-
+                            <div className="barcode-preview-scroll">
+                                <div
+                                    className="barcode-preview-grid"
+                                    style={{
+                                        gridTemplateColumns: `repeat(auto-fill, ${size.w + 2}mm)`,
+                                    }}
+                                >
+                                    {Array.from({ length: safeQuantity }).map((_, index) => (
                                         <div
+                                            key={index}
+                                            className="barcode-preview-label"
                                             style={{
-                                                width: `${size.w - 2}mm`,
+                                                width: `${size.w}mm`,
+                                                height: `${size.h}mm`,
+                                                padding: "1mm",
                                             }}
-                                            dangerouslySetInnerHTML={{
-                                                __html: barcodeSvg,
-                                            }}
-                                        />
+                                        >
+                                            {showName && (
+                                                <div className="barcode-preview-name">
+                                                    {displayProductName}
+                                                </div>
+                                            )}
 
-                                        {showPrice && price && (
                                             <div
-                                                className="text-center font-bold"
+                                                className="barcode-preview-svg"
                                                 style={{
-                                                    fontSize: "2.2mm",
-                                                    lineHeight: 1.1,
+                                                    width: `${size.w - 2}mm`,
                                                 }}
-                                            >
-                                                {price}
-                                            </div>
-                                        )}
-                                    </div>
-                                ))}
+                                                dangerouslySetInnerHTML={{
+                                                    __html: barcodeSvg,
+                                                }}
+                                            />
+
+                                            {showPrice && price && (
+                                                <div className="barcode-preview-price">
+                                                    {price}
+                                                </div>
+                                            )}
+                                        </div>
+                                    ))}
+                                </div>
                             </div>
-                        </div>
+                        </section>
                     </div>
 
-                    <div className="p-4 border-t border-slate-200 flex justify-end gap-2">
+                    {/* FOOTER */}
+                    <div className="barcode-modal-footer">
                         <button
+                            type="button"
                             onClick={onClose}
-                            className="px-4 py-2 text-sm font-medium text-slate-600 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+                            className="barcode-cancel-button"
                         >
                             Cancel
                         </button>
 
                         <button
+                            type="button"
                             onClick={handlePrint}
-                            disabled={!selectedBarcode}
-                            className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 flex items-center gap-2"
+                            disabled={!selectedBarcode || !barcodeSvg}
+                            className="barcode-print-button"
                         >
-                            <Printer size={16} />
-                            Print {quantity} Labels
+                            <Printer size={17} />
+                            Print {safeQuantity} Labels
                         </button>
                     </div>
                 </div>
             </div>
 
+            {/* PRINT DOCUMENT */}
             <div
                 ref={printRef}
                 className="barcode-print-document"
             >
-                {Array.from({
-                    length: Math.min(quantity, 200),
-                }).map((_, i) => (
+                {Array.from({ length: safeQuantity }).map((_, index) => (
                     <div
-                        key={i}
+                        key={index}
                         className="barcode-print-label"
                     >
                         {showName && (
                             <div className="barcode-print-name">
-                                {product.name.length > 22
-                                    ? product.name.substring(0, 22) + "…"
-                                    : product.name}
+                                {displayProductName}
                             </div>
                         )}
 

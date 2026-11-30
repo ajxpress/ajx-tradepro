@@ -1,0 +1,386 @@
+/* =========================================
+   PRODUCT FORM MODAL
+   RESPONSIVE DESKTOP / TABLET / MOBILE
+========================================= */
+
+.product-form-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+
+    display: flex;
+    align-items: center;
+    justify-content: center;
+
+    padding: 20px;
+
+    background: rgba(15, 23, 42, 0.58);
+
+    overscroll-behavior: contain;
+}
+
+/* Main modal */
+
+.product-form-dialog {
+    display: flex;
+    flex-direction: column;
+
+    width: min(100%, 900px);
+    max-height: min(92vh, 1000px);
+
+    min-height: 0;
+
+    background: #fff;
+
+    border-radius: 16px;
+    overflow: hidden;
+
+    box-shadow: 0 24px 70px rgba(15, 23, 42, 0.28);
+}
+
+/* Header */
+
+.product-form-header {
+    position: relative;
+    z-index: 2;
+
+    flex: 0 0 auto;
+
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+
+    gap: 16px;
+
+    padding: 18px 24px;
+
+    background: #fff;
+    border-bottom: 1px solid #e2e8f0;
+}
+
+.product-form-header h2 {
+    margin: 0;
+
+    font-size: 1.2rem;
+    line-height: 1.4;
+}
+
+.product-form-header button {
+    flex: 0 0 auto;
+
+    min-width: 40px;
+    min-height: 40px;
+
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+/* Scrollable form body */
+
+.product-form-content {
+    flex: 1 1 auto;
+
+    min-height: 0;
+
+    overflow-y: auto;
+    overscroll-behavior: contain;
+
+    -webkit-overflow-scrolling: touch;
+
+    padding: 24px;
+
+    scrollbar-gutter: stable;
+}
+
+/* Form controls */
+
+.product-form-content input:not([type="checkbox"]),
+.product-form-content select {
+    min-height: 42px;
+    max-width: 100%;
+}
+
+.product-form-content input,
+.product-form-content select,
+.product-form-content button {
+    touch-action: manipulation;
+}
+
+.product-form-content input:focus,
+.product-form-content select:focus {
+    outline: none;
+
+    border-color: #2563eb;
+
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.13);
+}
+
+.product-form-content .grid {
+    min-width: 0;
+}
+
+.product-form-content .grid>div {
+    min-width: 0;
+}
+
+/* Barcode input */
+
+.product-barcode-input-row {
+    align-items: stretch;
+}
+
+.product-form-content .overflow-x-auto {
+    -webkit-overflow-scrolling: touch;
+}
+
+/* Sticky footer */
+
+.product-form-footer {
+    position: sticky;
+    bottom: -24px;
+
+    z-index: 3;
+
+    margin: 0 -24px -24px;
+
+    padding: 16px 24px;
+
+    background: rgba(255, 255, 255, 0.97);
+
+    border-top: 1px solid #e2e8f0;
+
+    box-shadow: 0 -8px 20px rgba(15, 23, 42, 0.04);
+}
+
+.product-form-footer button {
+    min-height: 44px;
+
+    padding-left: 18px;
+    padding-right: 18px;
+}
+
+/* =========================================
+   TABLET
+========================================= */
+
+@media (max-width: 768px) {
+    .product-form-overlay {
+        padding: 12px;
+        align-items: center;
+    }
+
+    .product-form-dialog {
+        width: 100%;
+
+        max-height: 94dvh;
+
+        border-radius: 14px;
+    }
+
+    .product-form-header {
+        padding: 14px 18px;
+    }
+
+    .product-form-content {
+        padding: 18px;
+        gap: 20px;
+    }
+
+    .product-form-footer {
+        bottom: -18px;
+
+        margin: 0 -18px -18px;
+
+        padding: 14px 18px;
+    }
+
+    /* Stack form grids on tablet */
+
+    .product-form-content .md\:grid-cols-2,
+    .product-form-content .md\:grid-cols-3 {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .product-form-content .md\:col-span-12,
+    .product-form-content .md\:col-span-4,
+    .product-form-content .md\:col-span-3,
+    .product-form-content .md\:col-span-2,
+    .product-form-content .md\:col-span-1 {
+        grid-column: 1 / -1;
+    }
+
+    .product-form-content .bg-slate-50 {
+        padding: 14px;
+    }
+}
+
+/* =========================================
+   MOBILE PHONES
+========================================= */
+
+@media (max-width: 520px) {
+    .product-form-overlay {
+        align-items: stretch;
+
+        padding: 0;
+
+        background: #fff;
+    }
+
+    .product-form-dialog {
+        width: 100%;
+        height: 100%;
+
+        max-height: 100dvh;
+
+        min-height: 0;
+
+        border-radius: 0;
+
+        box-shadow: none;
+    }
+
+    /* Mobile header */
+
+    .product-form-header {
+        padding: max(12px, env(safe-area-inset-top)) 16px 12px;
+    }
+
+    .product-form-header h2 {
+        font-size: 1.05rem;
+    }
+
+    /* Mobile scrolling */
+
+    .product-form-content {
+        padding: 16px;
+
+        padding-bottom: calc(16px + env(safe-area-inset-bottom));
+
+        gap: 20px;
+    }
+
+    /* Larger mobile inputs */
+
+    .product-form-content input:not([type="checkbox"]),
+    .product-form-content select {
+        width: 100%;
+
+        min-height: 46px;
+
+        font-size: 16px;
+    }
+
+    .product-form-content label {
+        display: inline-block;
+
+        line-height: 1.4;
+    }
+
+    /* Better spacing */
+
+    .product-form-content .flex.flex-wrap {
+        gap: 14px;
+    }
+
+    /* Barcode input and buttons */
+
+    .product-form-content .flex.gap-2 {
+        flex-wrap: wrap;
+    }
+
+    .product-form-content .flex.gap-2>input {
+        flex: 1 1 100%;
+
+        min-width: 0;
+    }
+
+    .product-form-content .flex.gap-2>button {
+        min-height: 44px;
+
+        flex: 1 1 auto;
+
+        justify-content: center;
+    }
+
+    /* Footer */
+
+    .product-form-footer {
+        bottom: calc(-16px - env(safe-area-inset-bottom));
+
+        margin: 0 -16px calc(-16px - env(safe-area-inset-bottom));
+
+        padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+
+        display: flex;
+
+        gap: 10px;
+    }
+
+    .product-form-footer button {
+        flex: 1 1 0;
+
+        min-width: 0;
+
+        min-height: 46px;
+
+        justify-content: center;
+    }
+
+    /* Consistent vertical spacing */
+
+    .product-form-content .space-y-6> :not([hidden])~ :not([hidden]) {
+        margin-top: 1.25rem;
+    }
+
+    .product-form-content .space-y-4> :not([hidden])~ :not([hidden]) {
+        margin-top: 0.85rem;
+    }
+
+    .product-form-content .space-y-3> :not([hidden])~ :not([hidden]) {
+        margin-top: 0.75rem;
+    }
+
+    .product-form-content .text-xs {
+        line-height: 1.5;
+    }
+}
+
+/* =========================================
+   VERY SMALL PHONES
+========================================= */
+
+@media (max-width: 360px) {
+    .product-form-content {
+        padding-left: 12px;
+        padding-right: 12px;
+    }
+
+    .product-form-header {
+        padding-left: 12px;
+        padding-right: 12px;
+    }
+
+    .product-form-footer {
+        margin-left: -12px;
+        margin-right: -12px;
+
+        padding-left: 12px;
+        padding-right: 12px;
+    }
+}
+
+/* Accessibility */
+
+@media (prefers-reduced-motion: reduce) {
+
+    .product-form-dialog,
+    .product-form-content * {
+        scroll-behavior: auto !important;
+
+        animation-duration: 0.01ms !important;
+
+        transition-duration: 0.01ms !important;
+    }
+}

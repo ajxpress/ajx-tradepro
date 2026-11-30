@@ -1,0 +1,618 @@
+/* =========================================
+   BARCODE MODAL OVERLAY
+========================================= */
+
+.barcode-modal-screen {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: rgba(15, 23, 42, 0.58);
+    backdrop-filter: blur(3px);
+}
+
+.barcode-modal-dialog,
+.barcode-empty-modal {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-width: 1100px;
+    max-height: 92vh;
+    min-height: 0;
+    overflow: hidden;
+    border-radius: 15px;
+    background: #fff;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.2);
+}
+
+/* =========================================
+   HEADER
+========================================= */
+
+.barcode-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 17px 20px;
+    border-bottom: 1px solid #e2e8f0;
+    background: white;
+    flex-shrink: 0;
+}
+
+.barcode-modal-heading {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+}
+
+.barcode-heading-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 42px;
+    height: 42px;
+    border-radius: 10px;
+    background: #eff6ff;
+    color: #2563eb;
+}
+
+.barcode-modal-header h2 {
+    margin: 0;
+    color: #0f172a;
+    font-size: 17px;
+    font-weight: 750;
+    line-height: 1.4;
+}
+
+.barcode-modal-header p {
+    margin: 4px 0 0;
+    color: #64748b;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+
+.barcode-close-button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 37px;
+    height: 37px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: #94a3b8;
+    cursor: pointer;
+    transition: background 0.2s, color 0.2s;
+}
+
+.barcode-close-button:hover {
+    background: #f1f5f9;
+    color: #0f172a;
+}
+
+/* =========================================
+   MAIN BODY
+========================================= */
+
+.barcode-modal-body {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+}
+
+/* =========================================
+   SETTINGS PANEL
+========================================= */
+
+.barcode-settings-panel {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    gap: 21px;
+    width: 300px;
+    padding: 20px;
+    overflow-y: auto;
+    border-right: 1px solid #e2e8f0;
+    background: white;
+}
+
+.barcode-setting-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+.barcode-setting-group>label {
+    color: #475569;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.055em;
+    text-transform: uppercase;
+}
+
+.barcode-form-control {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    height: 42px;
+    padding: 0 11px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    background: white;
+    color: #0f172a;
+    font-size: 13px;
+    outline: none;
+    transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.barcode-form-control:focus {
+    border-color: #3b82f6;
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.1);
+}
+
+.barcode-monospace {
+    font-family: monospace;
+}
+
+.barcode-field-help {
+    margin: 0;
+    color: #94a3b8;
+    font-size: 11px;
+}
+
+.barcode-primary-note {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin: 0;
+    color: #059669;
+    font-size: 11px;
+    font-weight: 650;
+}
+
+/* =========================================
+   CHECKBOXES
+========================================= */
+
+.barcode-checkbox-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.barcode-checkbox-option {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    color: #334155;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.barcode-checkbox-option input {
+    width: 17px;
+    height: 17px;
+    flex-shrink: 0;
+    accent-color: #2563eb;
+    cursor: pointer;
+}
+
+.barcode-price-input {
+    margin-top: 5px;
+}
+
+/* =========================================
+   PREVIEW PANEL
+========================================= */
+
+.barcode-preview-panel {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    background: #f1f5f9;
+}
+
+.barcode-preview-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 15px 18px;
+    border-bottom: 1px solid #e2e8f0;
+    background: white;
+    flex-shrink: 0;
+}
+
+.barcode-preview-heading h3 {
+    margin: 0;
+    color: #334155;
+    font-size: 13px;
+    font-weight: 750;
+}
+
+.barcode-preview-heading p {
+    margin: 4px 0 0;
+    color: #94a3b8;
+    font-size: 11px;
+}
+
+.barcode-preview-size {
+    padding: 5px 9px;
+    border-radius: 20px;
+    background: #eff6ff;
+    color: #2563eb;
+    font-size: 10px;
+    font-weight: 750;
+    white-space: nowrap;
+}
+
+/* =========================================
+   PREVIEW GRID
+========================================= */
+
+.barcode-preview-scroll {
+    flex: 1;
+    min-height: 0;
+    padding: 20px;
+    overflow: auto;
+    -webkit-overflow-scrolling: touch;
+}
+
+.barcode-preview-grid {
+    display: grid;
+    justify-content: center;
+    align-content: start;
+    gap: 8px;
+    width: max-content;
+    min-width: 100%;
+    margin: 0 auto;
+}
+
+.barcode-preview-label {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    overflow: hidden;
+    border: 1px solid #cbd5e1;
+    border-radius: 3px;
+    background: white;
+    color: #000;
+}
+
+.barcode-preview-name {
+    max-width: 100%;
+    overflow: hidden;
+    text-align: center;
+    font-size: 2.2mm;
+    font-weight: 650;
+    line-height: 1.1;
+}
+
+.barcode-preview-svg {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    max-width: 100%;
+    overflow: hidden;
+}
+
+.barcode-preview-svg svg {
+    display: block;
+    max-width: 100%;
+    height: auto;
+}
+
+.barcode-preview-price {
+    max-width: 100%;
+    overflow: hidden;
+    text-align: center;
+    font-size: 2.2mm;
+    font-weight: 750;
+    line-height: 1.1;
+}
+
+/* =========================================
+   FOOTER
+========================================= */
+
+.barcode-modal-footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    padding: 15px 20px;
+    border-top: 1px solid #e2e8f0;
+    background: white;
+    flex-shrink: 0;
+}
+
+.barcode-modal-footer button,
+.barcode-empty-footer button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 42px;
+    padding: 10px 16px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 0.2s, transform 0.2s;
+}
+
+.barcode-cancel-button {
+    border: 1px solid #cbd5e1;
+    background: white;
+    color: #475569;
+}
+
+.barcode-cancel-button:hover {
+    background: #f8fafc;
+}
+
+.barcode-print-button,
+.barcode-primary-button {
+    border: 1px solid #2563eb;
+    background: #2563eb;
+    color: white;
+}
+
+.barcode-print-button:hover,
+.barcode-primary-button:hover {
+    background: #1d4ed8;
+}
+
+.barcode-print-button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.barcode-modal-footer button:active {
+    transform: scale(0.98);
+}
+
+/* =========================================
+   NO BARCODE STATE
+========================================= */
+
+.barcode-empty-modal {
+    max-width: 430px;
+}
+
+.barcode-empty-content {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 30px 25px;
+    text-align: center;
+}
+
+.barcode-empty-content svg {
+    margin-bottom: 13px;
+    color: #cbd5e1;
+}
+
+.barcode-empty-content p {
+    max-width: 300px;
+    margin: 0;
+    color: #64748b;
+    font-size: 13px;
+    line-height: 1.7;
+}
+
+.barcode-empty-footer {
+    display: flex;
+    justify-content: flex-end;
+    padding: 15px 20px;
+    border-top: 1px solid #e2e8f0;
+}
+
+.barcode-empty-footer button {
+    width: 100%;
+}
+
+/* =========================================
+   TABLET
+========================================= */
+
+@media (max-width: 850px) {
+    .barcode-modal-dialog {
+        max-width: 720px;
+    }
+
+    .barcode-settings-panel {
+        width: 250px;
+        padding: 16px;
+    }
+
+    .barcode-preview-scroll {
+        padding: 14px;
+    }
+}
+
+/* =========================================
+   MOBILE
+========================================= */
+
+@media (max-width: 650px) {
+    .barcode-modal-screen {
+        align-items: flex-start;
+        padding: 8px;
+        overflow-y: auto;
+    }
+
+    .barcode-modal-dialog {
+        width: 100%;
+        max-width: none;
+        max-height: calc(100dvh - 16px);
+        min-height: 0;
+        margin: auto 0;
+        border-radius: 12px;
+    }
+
+    .barcode-modal-header {
+        padding: 12px;
+    }
+
+    .barcode-heading-icon {
+        width: 37px;
+        height: 37px;
+    }
+
+    .barcode-modal-header h2 {
+        font-size: 15px;
+    }
+
+    .barcode-modal-header p {
+        font-size: 10px;
+    }
+
+    .barcode-modal-body {
+        flex-direction: column;
+        overflow-y: auto;
+        overflow-x: hidden;
+    }
+
+    .barcode-settings-panel {
+        width: 100%;
+        flex-shrink: 0;
+        gap: 15px;
+        padding: 14px;
+        overflow: visible;
+        border-right: 0;
+        border-bottom: 1px solid #e2e8f0;
+    }
+
+    .barcode-setting-group {
+        gap: 7px;
+    }
+
+    .barcode-form-control {
+        height: 44px;
+        font-size: 14px;
+    }
+
+    .barcode-checkbox-list {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 13px;
+    }
+
+    .barcode-checkbox-option {
+        min-height: 27px;
+        font-size: 12px;
+    }
+
+    .barcode-preview-panel {
+        flex: none;
+        min-height: 260px;
+        max-height: 360px;
+    }
+
+    .barcode-preview-heading {
+        padding: 12px 14px;
+    }
+
+    .barcode-preview-scroll {
+        min-height: 200px;
+        padding: 14px;
+        overflow: auto;
+    }
+
+    .barcode-modal-footer {
+        position: sticky;
+        bottom: 0;
+        z-index: 2;
+        padding: 11px 12px;
+        gap: 8px;
+        box-shadow: 0 -3px 10px rgba(15, 23, 42, 0.04);
+    }
+
+    .barcode-modal-footer button {
+        min-height: 43px;
+        padding: 9px 12px;
+        font-size: 12px;
+    }
+
+    .barcode-cancel-button {
+        flex: 0 0 auto;
+    }
+
+    .barcode-print-button {
+        flex: 1;
+    }
+}
+
+/* =========================================
+   SMALL PHONES
+========================================= */
+
+@media (max-width: 380px) {
+    .barcode-modal-screen {
+        padding: 5px;
+    }
+
+    .barcode-modal-dialog {
+        max-height: calc(100dvh - 10px);
+    }
+
+    .barcode-modal-header {
+        padding: 10px;
+    }
+
+    .barcode-settings-panel {
+        padding: 11px;
+    }
+
+    .barcode-preview-panel {
+        max-height: 300px;
+    }
+
+    .barcode-checkbox-list {
+        grid-template-columns: 1fr;
+        gap: 9px;
+    }
+
+    .barcode-modal-footer {
+        padding: 9px;
+    }
+
+    .barcode-modal-footer button {
+        padding: 9px;
+        font-size: 11px;
+    }
+}
+
+/* =========================================
+   ACCESSIBILITY
+========================================= */
+
+.barcode-modal-screen button:focus-visible,
+.barcode-modal-screen input:focus-visible,
+.barcode-modal-screen select:focus-visible {
+    outline: 2px solid #3b82f6;
+    outline-offset: 2px;
+}
+
+/* =========================================
+   PRINT DOCUMENT SCREEN BEHAVIOUR
+========================================= */
+
+.barcode-print-document {
+    display: none;
+}
