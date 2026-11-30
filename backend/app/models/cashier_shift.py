@@ -8,6 +8,11 @@ It tracks that user's individual drawer:
   - expected_cash = opening + received - refunds - expenses
   - actual_cash (what they counted at close)
   - variance = actual - expected
+
+Phase 4C adds the approval workflow and force-close audit columns:
+  - close_reason: manager's reason when force-closing
+  - approved_by_user_id / approved_at / approval_notes:
+    when a PENDING_APPROVAL shift gets signed off
 """
 from __future__ import annotations
 
@@ -58,9 +63,10 @@ class CashierShift(Base, TenantMixin):
         index=True,
     )
 
+    # OPEN | PENDING_APPROVAL | CLOSED | CLOSED_AUTO_UNRECONCILED
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, default="OPEN", server_default="OPEN", index=True
-    )  # OPEN | CLOSED
+    )
 
     # Opening
     opening_cash: Mapped[Decimal] = mapped_column(
@@ -81,8 +87,20 @@ class CashierShift(Base, TenantMixin):
         nullable=True,
     )
     auto_closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # MANUAL | FORCE | AUTO
     close_type: Mapped[str] = mapped_column(
         String(20), nullable=False, default="MANUAL", server_default="MANUAL"
-    )  # MANUAL | AUTO
+    )
+    close_reason: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+
+    # Approval workflow (Phase 4C)
+    approved_by_user_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    approval_notes: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
 
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

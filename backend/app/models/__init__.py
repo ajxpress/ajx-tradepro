@@ -69,6 +69,13 @@ from app.models.subscription import (
     SubscriptionSettings, PlatformSettings,
 )
 
+# ---- Phase 4B: Cashier Shifts ----
+from app.models.cashier_shift import CashierShift  # noqa: F401
+
+# ---- Phase 4C: Cash Transfers & Adjustments ----
+from app.models.cashier_transfer import CashierTransfer  # noqa: F401
+from app.models.cash_adjustment import CashAdjustment  # noqa: F401
+
 
 __all__ = [
     # Phase 1A
@@ -144,5 +151,9 @@ __all__ = [
     "SubscriptionPayment",
     "SubscriptionSettings",
     "PlatformSettings",
-
+    # Phase 4B
+    "CashierShift",
+    # Phase 4C
+    "CashierTransfer",
+    "CashAdjustment",
 ]

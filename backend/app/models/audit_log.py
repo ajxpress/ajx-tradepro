@@ -27,6 +27,15 @@ class AuditAction(str, enum.Enum):
     SUBSCRIPTION_UNLOCK = "SUBSCRIPTION_UNLOCK"
     RECONCILIATION_ALERT = "RECONCILIATION_ALERT"
 
+    # ---- Phase 4C: cash handling ----
+    CASHIER_SHIFT_FORCE_CLOSE = "CASHIER_SHIFT_FORCE_CLOSE"
+    CASHIER_SHIFT_RECONCILE = "CASHIER_SHIFT_RECONCILE"
+    CASHIER_SHIFT_APPROVE = "CASHIER_SHIFT_APPROVE"
+    CASHIER_TRANSFER_CREATE = "CASHIER_TRANSFER_CREATE"
+    CASHIER_TRANSFER_CONFIRM = "CASHIER_TRANSFER_CONFIRM"
+    CASHIER_TRANSFER_CANCEL = "CASHIER_TRANSFER_CANCEL"
+    CASH_ADJUSTMENT_CREATE = "CASH_ADJUSTMENT_CREATE"
+
 
 class AuditLog(Base):
     __tablename__ = "audit_logs"
@@ -40,7 +49,7 @@ class AuditLog(Base):
     action: Mapped[AuditAction] = mapped_column(SAEnum(AuditAction, name="audit_action_enum"), nullable=False)
     entity_type: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     entity_id: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
-    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)   # <-- NEW
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     before: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB, nullable=True)
     after: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB, nullable=True)
