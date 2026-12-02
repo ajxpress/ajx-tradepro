@@ -23,12 +23,12 @@ import CloseShiftModal from "../../components/CloseShiftModal";
 import ReconcileShiftModal from "../../components/ReconcileShiftModal";
 import { useBranchMpesaChannels } from "../../lib/branchPaymentChannels";
 import type { AdjustmentType } from "../../lib/cashAdjustments";
+import { confirmTransfer, type CashTransfer } from "../../lib/cashTransfers";
 import {
     getShiftDetail,
     listActiveShifts,
     type CashierShift,
 } from "../../lib/cashierShifts";
-import type { CashTransfer } from "../../lib/cashTransfers";
 import "./DailyReportPage.css";
 
 // ==========================================
@@ -126,6 +126,7 @@ export default function DailyReportPage() {
     const [activeShifts, setActiveShifts] = useState<CashierShift[]>([]);
     const [unreconciledShifts, setUnreconciledShifts] = useState<CashierShift[]>([]);
     const [pendingApprovalShifts, setPendingApprovalShifts] = useState<CashierShift[]>([]);
+    const [pendingTransfers, setPendingTransfers] = useState<CashTransfer[]>([]);
 
     // Modals
     const [closingShift, setClosingShift] = useState<{
@@ -194,21 +195,21 @@ export default function DailyReportPage() {
                     setLiveSummary(null);
                 }
 
-                // 3. Shifts — three parallel fetches, error-isolated
+                // 3. Shifts & Transfers
                 if (user?.branch_id) {
-                    const [activeRes, unreconciledRes, pendingRes] =
+                    const [activeRes, unreconciledRes, pendingRes, transfersRes] =
                         await Promise.allSettled([
-                            // Active (OPEN) shifts — only meaningful when a session is open
                             openSession
                                 ? listActiveShifts(user.branch_id)
                                 : Promise.resolve([] as CashierShift[]),
-                            // Unreconciled auto-closed shifts (any session date)
                             api.get(
                                 `/cashier-shifts/list?branch_id=${user.branch_id}&status=CLOSED_AUTO_UNRECONCILED`
                             ),
-                            // Pending manager approval
                             api.get(
                                 `/cashier-shifts/list?branch_id=${user.branch_id}&status=PENDING_APPROVAL`
+                            ),
+                            api.get(
+                                `/cashier-transfers?branch_id=${user.branch_id}&status=PENDING`
                             ),
                         ]);
 
@@ -235,11 +236,7 @@ export default function DailyReportPage() {
                         setUnreconciledShifts(unreconciledRes.value.data);
                     } else {
                         setUnreconciledShifts([]);
-                        // eslint-disable-next-line no-console
-                        console.warn(
-                            "Failed to load unreconciled shifts:",
-                            unreconciledRes.reason
-                        );
+                        console.warn("Failed to load unreconciled shifts:", unreconciledRes.reason);
                     }
 
                     // Pending approval
@@ -247,16 +244,21 @@ export default function DailyReportPage() {
                         setPendingApprovalShifts(pendingRes.value.data);
                     } else {
                         setPendingApprovalShifts([]);
-                        // eslint-disable-next-line no-console
-                        console.warn(
-                            "Failed to load pending-approval shifts:",
-                            pendingRes.reason
-                        );
+                        console.warn("Failed to load pending-approval shifts:", pendingRes.reason);
+                    }
+
+                    // Pending transfers
+                    if (transfersRes.status === "fulfilled") {
+                        setPendingTransfers(transfersRes.value.data);
+                    } else {
+                        setPendingTransfers([]);
+                        console.warn("Failed to load pending transfers:", transfersRes.reason);
                     }
                 } else {
                     setActiveShifts([]);
                     setUnreconciledShifts([]);
                     setPendingApprovalShifts([]);
+                    setPendingTransfers([]);
                 }
 
                 // 4. Daily financial summary
@@ -575,6 +577,52 @@ export default function DailyReportPage() {
                             </div>
                         ))}
                     </div>
+
+                    {/* PENDING TRANSFERS */}
+                    {pendingTransfers.length > 0 && (
+                        <div className="border-t border-slate-200 pt-6 mb-6">
+                            <div className="flex items-center gap-2 mb-3">
+                                <ArrowLeftRight size={18} className="text-indigo-600" />
+                                <h4 className="font-semibold text-slate-800">
+                                    Pending Cash Transfers ({pendingTransfers.length})
+                                </h4>
+                            </div>
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                                {pendingTransfers.map((t) => (
+                                    <div key={t.id} className="p-3 border border-indigo-200 rounded-lg bg-indigo-50 flex flex-col gap-2">
+                                        <div className="flex justify-between items-center text-xs font-bold text-indigo-900">
+                                            <span>Pending Transfer</span>
+                                            <span className="text-sm">KES {Number(t.amount).toLocaleString()}</span>
+                                        </div>
+                                        <div className="text-xs text-indigo-700">
+                                            {t.reason || "No reason provided"}
+                                        </div>
+                                        {(activeShifts.find(s => s.id === t.target_shift_id)?.user_id === user?.id || isManager) ? (
+                                            <button
+                                                onClick={async () => {
+                                                    if (window.confirm(`Confirm receipt of KES ${Number(t.amount).toLocaleString()}?`)) {
+                                                        try {
+                                                            await confirmTransfer(t.id);
+                                                            await fetchData(false);
+                                                        } catch (err) {
+                                                            alert(extractErrorMessage(err, "Failed to confirm transfer"));
+                                                        }
+                                                    }
+                                                }}
+                                                className="w-full mt-1 text-xs font-bold text-white bg-indigo-600 rounded py-1.5 hover:bg-indigo-700"
+                                            >
+                                                Confirm Receipt
+                                            </button>
+                                        ) : (
+                                            <div className="text-[10px] text-indigo-500 italic mt-1 text-center">
+                                                Waiting for target cashier to confirm...
+                                            </div>
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    )}
 
                     {/* ACTIVE SHIFTS */}
                     <div className="border-t border-slate-200 pt-6 mb-6">
@@ -932,7 +980,6 @@ export default function DailyReportPage() {
                     currentUserId={user.id}
                     onSuccess={(t: CashTransfer) => {
                         afterMutation();
-                        // eslint-disable-next-line no-console
                         console.info("Transfer created", t.id, "— awaiting confirmation");
                     }}
                 />
