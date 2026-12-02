@@ -130,6 +130,7 @@ export default function CashTransferModal({
                             {activeShifts.map((s) => (
                                 <option key={s.id} value={s.id}>
                                     {s.user_id === effectiveUserId ? "(You) " : ""}
+                                    {/* Show cashier name if available, else fallback to shift ID */}
                                     {s.cashier_name || `Shift ${s.id.slice(0, 8)}`} — Expected KES {Number(s.expected_cash || 0).toLocaleString()}
                                 </option>
                             ))}

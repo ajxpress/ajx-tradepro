@@ -12,6 +12,7 @@ export interface CashierShift {
     id: string;
     session_id: string;
     user_id: string;
+    cashier_name?: string;
     status: CashierShiftStatus;
     opening_cash: string;
     expected_cash: string | null;
