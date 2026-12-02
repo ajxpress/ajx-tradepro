@@ -993,3 +993,103 @@ def financial_trend(
         }
         for r in rows
     ]
+
+# -----------------------------------------------------------------------------
+# Phase 3: Sales Intelligence Breakdown
+# -----------------------------------------------------------------------------
+@router.get("/sales-breakdown")
+def sales_breakdown(
+    *,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_user),
+    from_date: date = Query(...),
+    to_date: date = Query(...),
+    branch_id: Optional[UUID] = None,
+):
+    """
+    Returns grouped sales data for categories, payment methods, and cashiers.
+    All within the same date range and branch scope.
+    """
+    _check_reports_access(current_user)
+    target_branch_id = _resolve_branch_scope(current_user, branch_id)
+
+    start_utc, end_utc = _timestamp_range(Order.payment_confirmed_at, from_date, to_date)
+    
+    base_order_filters = [
+        Order.organization_id == current_user.organization_id,
+        Order.status.in_([OrderStatus.PAID, OrderStatus.PARTIALLY_PAID]),
+        Order.payment_confirmed_at >= start_utc,
+        Order.payment_confirmed_at < end_utc,
+    ]
+    if target_branch_id:
+        base_order_filters.append(Order.branch_id == target_branch_id)
+
+    # 1. Sales by Category
+    cat_stmt = (
+        select(
+            ProductCategory.name.label("category_name"),
+            func.coalesce(func.sum(SaleItem.line_total), 0).label("revenue")
+        )
+        .select_from(SaleItem)
+        .join(Order, Order.id == SaleItem.order_id)
+        .join(Product, Product.id == SaleItem.product_id)
+        .outerjoin(ProductCategory, ProductCategory.id == Product.category_id)
+        .where(and_(*base_order_filters))
+        .group_by(ProductCategory.name)
+    )
+    cat_rows = db.execute(cat_stmt).all()
+    categories = [
+        {"category": r.category_name or "Uncategorized", "revenue": float(r.revenue or 0)}
+        for r in cat_rows
+    ]
+
+    # 2. Sales by Payment Method
+    pay_stmt = (
+        select(
+            Payment.method.label("method"),
+            func.coalesce(func.sum(Payment.amount), 0).label("amount"),
+            func.count(Payment.id).label("count")
+        )
+        .select_from(Payment)
+        .join(PaymentAllocation, PaymentAllocation.payment_id == Payment.id)
+        .join(Order, Order.id == PaymentAllocation.order_id)
+        .where(and_(*base_order_filters), Payment.status == PaymentStatus.CONFIRMED)
+        .group_by(Payment.method)
+    )
+    pay_rows = db.execute(pay_stmt).all()
+    payment_methods = [
+        {
+            "method": r.method.value if hasattr(r.method, "value") else str(r.method),
+            "amount": float(r.amount or 0),
+            "count": r.count
+        }
+        for r in pay_rows
+    ]
+
+    # 3. Sales by Cashier (Only if they have permission to view reports)
+    cashier_stmt = (
+        select(
+            User.full_name.label("cashier_name"),
+            func.coalesce(func.sum(Order.subtotal - Order.discount_total), 0).label("revenue"),
+            func.count(Order.id).label("orders_count")
+        )
+        .join(User, User.id == Order.cashier_id)
+        .where(and_(*base_order_filters))
+        .group_by(User.full_name)
+        .order_by(func.coalesce(func.sum(Order.subtotal - Order.discount_total), 0).desc())
+    )
+    cashier_rows = db.execute(cashier_stmt).all()
+    cashiers = [
+        {
+            "cashier": r.cashier_name or "Unknown",
+            "revenue": float(r.revenue or 0),
+            "orders": r.orders_count
+        }
+        for r in cashier_rows
+    ]
+
+    return {
+        "categories": categories,
+        "payment_methods": payment_methods,
+        "cashiers": cashiers
+    }

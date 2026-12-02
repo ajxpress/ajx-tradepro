@@ -8,11 +8,15 @@ import {
   CreditCard,
   DollarSign,
   Package,
+  ShoppingBag,
   TrendingUp,
+  Users,
   Wallet,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  Bar,
+  BarChart,
   CartesianGrid,
   Cell,
   Legend,
@@ -23,7 +27,7 @@ import {
   ResponsiveContainer,
   Tooltip,
   XAxis,
-  YAxis
+  YAxis,
 } from "recharts";
 import ReportsFilterBar from "../../components/ReportsFilterBar";
 import {
@@ -40,7 +44,7 @@ type SalesSummary = {
   total_sales: string;
   gross_profit: string;
   total_orders: number;
-  gross_margin_pct: string;
+  average_order_value: string;
 };
 
 type PnLData = {
@@ -48,7 +52,6 @@ type PnLData = {
   net_profit: string;
   revenue: string;
   cogs: string;
-  total_returns: string;
 };
 
 type DailySummary = {
@@ -61,13 +64,17 @@ type TrendRow = {
   date: string;
   revenue: number;
   profit: number;
-  orders: number;
 };
 
-const COLORS = ["#3b82f6", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6"];
+type BreakdownData = {
+  categories: { category: string; revenue: number }[];
+  payment_methods: { method: string; amount: number }[];
+  cashiers: { cashier: string; revenue: number; orders: number }[];
+};
+
+const COLORS = ["#3b82f6", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#06b6d4"];
 
 export default function ReportsPage() {
-  // ---- Filter state ----
   const initial = useMemo(() => {
     const stored = loadStoredFilter();
     return buildFilterState(stored.preset, stored.branchId, stored.custom);
@@ -76,26 +83,21 @@ export default function ReportsPage() {
   const [filter, setFilter] = useState<ReportsFilterState>(initial);
   const [branches, setBranches] = useState<{ id: string; name: string }[]>([]);
 
-  // ---- Data state ----
   const [summary, setSummary] = useState<SalesSummary | null>(null);
   const [prevSummary, setPrevSummary] = useState<SalesSummary | null>(null);
-
   const [pnl, setPnl] = useState<PnLData | null>(null);
   const [prevPnl, setPrevPnl] = useState<PnLData | null>(null);
-
   const [cashFlow, setCashFlow] = useState<DailySummary | null>(null);
-
   const [trendData, setTrendData] = useState<TrendRow[]>([]);
+  const [breakdown, setBreakdown] = useState<BreakdownData | null>(null);
 
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // ---- Load branches ----
   useEffect(() => {
     api.get("/branches").then((res) => setBranches(res.data || [])).catch(() => { });
   }, []);
 
-  // ---- Fetch reports ----
   const loadReports = useCallback(async () => {
     try {
       setIsLoading(true);
@@ -107,31 +109,24 @@ export default function ReportsPage() {
       const qs = filter.branchId ? `&branch_id=${filter.branchId}` : "";
 
       const [
-        sumRes, prevSumRes,
-        pnlRes, prevPnlRes,
-        cashRes, trendRes
+        sumRes, prevSumRes, pnlRes, prevPnlRes, cashRes, trendRes, breakdownRes
       ] = await Promise.all([
         api.get(`/reports/sales-summary?from_date=${from}&to_date=${to}${qs}`),
         api.get(`/reports/sales-summary?from_date=${pFrom}&to_date=${pTo}${qs}`),
-
         api.get(`/reports/profit-and-loss?from_date=${from}&to_date=${to}${qs}`),
         api.get(`/reports/profit-and-loss?from_date=${pFrom}&to_date=${pTo}${qs}`),
-
-        // We use daily-summary for cash vs mpesa. Since it takes one date, we'll use 'to' date for now.
-        // (A full range payment breakdown endpoint will be built in Phase 3).
         api.get(`/reports/daily-summary?target_date=${to}${qs}`).catch(() => ({ data: null })),
-
         api.get(`/reports/financial-trend?from_date=${from}&to_date=${to}${qs}`),
+        api.get(`/reports/sales-breakdown?from_date=${from}&to_date=${to}${qs}`),
       ]);
 
       setSummary(sumRes.data);
       setPrevSummary(prevSumRes.data);
-
       setPnl(pnlRes.data);
       setPrevPnl(prevPnlRes.data);
-
       setCashFlow(cashRes.data);
       setTrendData(trendRes.data);
+      setBreakdown(breakdownRes.data);
     } catch (err: any) {
       setError(err?.response?.data?.detail || "Failed to load reports.");
     } finally {
@@ -146,10 +141,8 @@ export default function ReportsPage() {
     setFilter(buildFilterState(next.preset, next.branchId, next.custom));
   };
 
-  // Helper for formatting
   const fmt = (val: string | number | undefined) => `KES ${Number(val || 0).toLocaleString()}`;
 
-  // Helper for delta calculation
   const renderDelta = (current?: string | number, previous?: string | number) => {
     const c = Number(current || 0);
     const p = Number(previous || 0);
@@ -204,18 +197,18 @@ export default function ReportsPage() {
               color="green"
             />
             <KpiCard
-              title="Expenses"
-              value={fmt(pnl?.operating_expenses)}
-              delta={renderDelta(pnl?.operating_expenses, prevPnl?.operating_expenses)}
-              icon={AlertTriangle}
-              color="orange"
+              title="Avg Order Value"
+              value={fmt(summary?.average_order_value)}
+              delta={renderDelta(summary?.average_order_value, prevSummary?.average_order_value)}
+              icon={ShoppingBag}
+              color="purple"
             />
             <KpiCard
               title="Net Profit"
               value={fmt(pnl?.net_profit)}
               delta={renderDelta(pnl?.net_profit, prevPnl?.net_profit)}
               icon={TrendingUp}
-              color="purple"
+              color="orange"
             />
             <KpiCard
               title="Total Orders"
@@ -240,23 +233,20 @@ export default function ReportsPage() {
                       dataKey="date"
                       tickFormatter={(val) => format(new Date(val), "MMM d")}
                       tick={{ fontSize: 12, fill: "#64748b" }}
-                      axisLine={false}
-                      tickLine={false}
+                      axisLine={false} tickLine={false}
                     />
                     <YAxis
                       tickFormatter={(val) => `${val / 1000}k`}
                       tick={{ fontSize: 12, fill: "#64748b" }}
-                      axisLine={false}
-                      tickLine={false}
-                      width={50}
+                      axisLine={false} tickLine={false} width={50}
                     />
                     <Tooltip
                       formatter={(value: any) => fmt(value)}
                       labelFormatter={(label) => format(new Date(label), "MMM d, yyyy")}
                     />
                     <Legend verticalAlign="top" height={36} iconType="circle" />
-                    <Line type="monotone" name="Revenue" dataKey="revenue" stroke="#3b82f6" strokeWidth={3} dot={false} activeDot={{ r: 6 }} />
-                    <Line type="monotone" name="Gross Profit" dataKey="profit" stroke="#10b981" strokeWidth={3} dot={false} activeDot={{ r: 6 }} />
+                    <Line type="monotone" name="Revenue" dataKey="revenue" stroke="#3b82f6" strokeWidth={3} dot={false} />
+                    <Line type="monotone" name="Gross Profit" dataKey="profit" stroke="#10b981" strokeWidth={3} dot={false} />
                   </LineChart>
                 </ResponsiveContainer>
               )}
@@ -264,60 +254,96 @@ export default function ReportsPage() {
           </div>
 
           <div className="charts-grid">
-            {/* Cash Flow / Tender Breakdown */}
+            {/* Chart: Sales by Category */}
             <div className="chart-panel">
-              <h3>Cash Flow Breakdown</h3>
-              <div className="chart-container" style={{ height: "260px", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                <div style={{ width: "100%" }}>
-                  <div className="cash-flow-row">
-                    <div className="cf-label"><Banknote size={16} /> Cash Collected</div>
-                    <div className="cf-value">{fmt(cashFlow?.cash_collected)}</div>
-                  </div>
-                  <div className="cash-flow-row">
-                    <div className="cf-label"><Wallet size={16} /> M-Pesa Collected</div>
-                    <div className="cf-value">{fmt(cashFlow?.mpesa_collected)}</div>
-                  </div>
-                  <div className="cash-flow-row">
-                    <div className="cf-label"><CreditCard size={16} /> Credit Issued</div>
-                    <div className="cf-value text-red">{fmt(cashFlow?.credit_issued)}</div>
-                  </div>
-                  <div className="cash-flow-row" style={{ borderTop: "2px solid #e2e8f0", marginTop: "0.5rem", paddingTop: "0.75rem" }}>
-                    <div className="cf-label font-bold">Total Sales</div>
-                    <div className="cf-value font-bold">{fmt(summary?.total_sales)}</div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* P&L Breakdown Chart (Donut) */}
-            <div className="chart-panel">
-              <h3>Cost Breakdown</h3>
+              <h3>Sales by Category</h3>
               <div className="chart-container" style={{ height: "260px" }}>
-                {Number(summary?.total_sales) === 0 ? (
-                  <div className="chart-empty">No data for this period.</div>
+                {!breakdown?.categories.length ? (
+                  <div className="chart-empty">No data.</div>
                 ) : (
                   <ResponsiveContainer width="100%" height="100%">
                     <PieChart>
                       <Pie
-                        data={[
-                          { name: "Gross Profit", value: Number(summary?.gross_profit || 0) },
-                          { name: "Cost of Goods Sold", value: Number(pnl?.cogs || 0) },
-                          { name: "Expenses", value: Number(pnl?.operating_expenses || 0) },
-                        ]}
-                        dataKey="value"
-                        nameKey="name"
-                        cx="50%"
-                        cy="50%"
-                        innerRadius={60}
-                        outerRadius={80}
+                        data={breakdown.categories}
+                        dataKey="revenue"
+                        nameKey="category"
+                        cx="50%" cy="50%"
+                        innerRadius={50} outerRadius={80}
                         paddingAngle={5}
                       >
-                        {COLORS.map((c, i) => <Cell key={i} fill={c} />)}
+                        {breakdown.categories.map((_, i) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
                       </Pie>
                       <Tooltip formatter={(value: any) => fmt(value)} />
                       <Legend verticalAlign="bottom" height={36} iconType="circle" />
                     </PieChart>
                   </ResponsiveContainer>
+                )}
+              </div>
+            </div>
+
+            {/* Chart: Sales by Payment Method */}
+            <div className="chart-panel">
+              <h3>Sales by Payment Method</h3>
+              <div className="chart-container" style={{ height: "260px" }}>
+                {!breakdown?.payment_methods.length ? (
+                  <div className="chart-empty">No data.</div>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={breakdown.payment_methods} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
+                      <XAxis dataKey="method" tick={{ fontSize: 12, fill: "#64748b" }} axisLine={false} tickLine={false} />
+                      <YAxis tickFormatter={(val) => `${val / 1000}k`} tick={{ fontSize: 12, fill: "#64748b" }} axisLine={false} tickLine={false} width={40} />
+                      <Tooltip formatter={(value: any) => fmt(value)} cursor={{ fill: "#f1f5f9" }} />
+                      <Bar dataKey="amount" fill="#3b82f6" radius={[4, 4, 0, 0]} maxBarSize={50} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="charts-grid" style={{ marginTop: "1.5rem" }}>
+            {/* Cash Flow / Tender Breakdown */}
+            <div className="chart-panel">
+              <h3>Cash Flow Breakdown</h3>
+              <div className="chart-container" style={{ height: "auto", padding: "0 1rem" }}>
+                <div className="cash-flow-row">
+                  <div className="cf-label"><Banknote size={16} /> Cash Collected</div>
+                  <div className="cf-value">{fmt(cashFlow?.cash_collected)}</div>
+                </div>
+                <div className="cash-flow-row">
+                  <div className="cf-label"><Wallet size={16} /> M-Pesa Collected</div>
+                  <div className="cf-value">{fmt(cashFlow?.mpesa_collected)}</div>
+                </div>
+                <div className="cash-flow-row">
+                  <div className="cf-label"><CreditCard size={16} /> Credit Issued</div>
+                  <div className="cf-value text-red">{fmt(cashFlow?.credit_issued)}</div>
+                </div>
+              </div>
+            </div>
+
+            {/* Cashier Leaderboard */}
+            <div className="chart-panel" style={{ padding: 0, overflow: "hidden" }}>
+              <div style={{ padding: "1.25rem", borderBottom: "1px solid #e2e8f0", display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                <Users size={16} className="text-slate-500" />
+                <h3 style={{ margin: 0 }}>Sales by Cashier</h3>
+              </div>
+              <div style={{ maxHeight: "200px", overflowY: "auto" }}>
+                {!breakdown?.cashiers.length ? (
+                  <div className="chart-empty" style={{ height: "180px" }}>No data.</div>
+                ) : (
+                  <table className="leaderboard-table">
+                    <tbody>
+                      {breakdown.cashiers.map((c, i) => (
+                        <tr key={i}>
+                          <td className="lb-rank">#{i + 1}</td>
+                          <td className="lb-name">{c.cashier}</td>
+                          <td className="lb-orders">{c.orders} orders</td>
+                          <td className="lb-revenue">{fmt(c.revenue)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 )}
               </div>
             </div>

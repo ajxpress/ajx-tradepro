@@ -312,3 +312,49 @@
         grid-template-columns: 1fr;
     }
 }
+
+/* =========================================
+   PHASE 3: Cashier Leaderboard
+   ========================================= */
+.leaderboard-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.leaderboard-table td {
+    padding: 0.75rem 1.25rem;
+    border-bottom: 1px solid #f1f5f9;
+    font-size: 0.875rem;
+}
+
+.leaderboard-table tr:last-child td {
+    border-bottom: none;
+}
+
+.leaderboard-table tr:hover td {
+    background-color: #f8fafc;
+}
+
+.lb-rank {
+    font-weight: 700;
+    color: #94a3b8;
+    width: 40px;
+}
+
+.lb-name {
+    font-weight: 600;
+    color: #0f172a;
+}
+
+.lb-orders {
+    color: #64748b;
+    text-align: right;
+    width: 80px;
+}
+
+.lb-revenue {
+    font-weight: 700;
+    color: #10b981;
+    text-align: right;
+    font-family: monospace;
+}
