@@ -12,6 +12,7 @@ from app.models.enums import MovementType, OrderStatus, Role, PaymentMethod, Pay
 from app.models.inventory_movement import InventoryMovement
 from app.models.order import Order, SaleItem
 from app.models.product import Product
+from app.models.product_category import ProductCategory
 from app.models.returns import Return
 from app.models.user import User
 from app.models.wastage import WastageLog

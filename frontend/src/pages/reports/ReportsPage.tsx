@@ -108,16 +108,21 @@ export default function ReportsPage() {
       const pTo = filter.comparison.to;
       const qs = filter.branchId ? `&branch_id=${filter.branchId}` : "";
 
+      const safeGet = (url: string) => api.get(url).catch((err) => {
+        console.error(`API Error on ${url}:`, err?.response?.data || err);
+        return { data: null };
+      });
+
       const [
         sumRes, prevSumRes, pnlRes, prevPnlRes, cashRes, trendRes, breakdownRes
       ] = await Promise.all([
-        api.get(`/reports/sales-summary?from_date=${from}&to_date=${to}${qs}`),
-        api.get(`/reports/sales-summary?from_date=${pFrom}&to_date=${pTo}${qs}`),
-        api.get(`/reports/profit-and-loss?from_date=${from}&to_date=${to}${qs}`),
-        api.get(`/reports/profit-and-loss?from_date=${pFrom}&to_date=${pTo}${qs}`),
-        api.get(`/reports/daily-summary?target_date=${to}${qs}`).catch(() => ({ data: null })),
-        api.get(`/reports/financial-trend?from_date=${from}&to_date=${to}${qs}`),
-        api.get(`/reports/sales-breakdown?from_date=${from}&to_date=${to}${qs}`),
+        safeGet(`/reports/sales-summary?from_date=${from}&to_date=${to}${qs}`),
+        safeGet(`/reports/sales-summary?from_date=${pFrom}&to_date=${pTo}${qs}`),
+        safeGet(`/reports/profit-and-loss?from_date=${from}&to_date=${to}${qs}`),
+        safeGet(`/reports/profit-and-loss?from_date=${pFrom}&to_date=${pTo}${qs}`),
+        safeGet(`/reports/daily-summary?target_date=${to}${qs}`),
+        safeGet(`/reports/financial-trend?from_date=${from}&to_date=${to}${qs}`),
+        safeGet(`/reports/sales-breakdown?from_date=${from}&to_date=${to}${qs}`),
       ]);
 
       setSummary(sumRes.data);
