@@ -85,6 +85,24 @@ type DailySummary = {
     expected_cash_in_drawer: string;
 };
 
+const getShiftCashierName = (shift: CashierShift): string => {
+    const data = shift as any;
+    const candidates = [
+        data.cashier_name,
+        data.staff_name,
+        data.full_name,
+        data.user_name,
+        data.cashier?.full_name,
+        data.cashier?.name,
+        data.staff?.full_name,
+        data.staff?.name,
+        data.user?.full_name,
+        data.user?.name,
+    ];
+    const name = candidates.find((value) => typeof value === "string" && value.trim());
+    return name ? String(name).trim() : "Cashier";
+};
+
 // ==========================================
 // COMPONENT
 // ==========================================
@@ -587,8 +605,8 @@ export default function DailyReportPage() {
                                 {activeShifts.map((s) => (
                                     <div key={s.id} className="p-3 border border-slate-200 rounded-lg bg-white flex flex-col gap-2">
                                         <div className="flex items-center justify-between">
-                                            <span className="text-xs font-bold text-slate-700 uppercase">
-                                                Cashier
+                                            <span className="text-xs font-bold text-slate-700">
+                                                {getShiftCashierName(s)}
                                             </span>
                                             <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
                                         </div>

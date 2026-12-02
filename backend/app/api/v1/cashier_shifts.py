@@ -55,6 +55,7 @@ class ShiftResponse(BaseModel):
     id: UUID
     session_id: UUID
     user_id: UUID
+    cashier_name: Optional[str] = None  # <--- ADDED
     status: str
     opening_cash: Decimal
     expected_cash: Optional[Decimal] = None
@@ -135,7 +136,7 @@ def open_shift(
 
     db.commit()
     db.refresh(shift)
-    return ShiftResponse.model_validate(shift)
+    return _to_response(db, shift)
 
 
 # ===========================================================================
@@ -160,7 +161,7 @@ def get_current_shift(
 
     expected = shift_svc.get_shift_expected_cash(db, shift)
     return CurrentShiftResponse(
-        shift=ShiftResponse.model_validate(shift),
+        shift=_to_response(db, shift),
         expected_cash=expected,
     )
 
@@ -197,7 +198,7 @@ def close_shift(
 
     db.commit()
     db.refresh(shift)
-    return ShiftResponse.model_validate(shift)
+    return _to_response(db, shift)
 
 
 # ===========================================================================
@@ -257,7 +258,7 @@ def force_close_shift(
 
     db.commit()
     db.refresh(shift)
-    return ShiftResponse.model_validate(shift)
+    return _to_response(db, shift)
 
 
 # ===========================================================================
@@ -313,7 +314,7 @@ def reconcile_shift(
 
     db.commit()
     db.refresh(shift)
-    return ShiftResponse.model_validate(shift)
+    return _to_response(db, shift)
 
 
 # ===========================================================================
@@ -360,7 +361,7 @@ def approve_shift(
 
     db.commit()
     db.refresh(shift)
-    return ShiftResponse.model_validate(shift)
+    return _to_response(db, shift)
 
 
 # ===========================================================================
@@ -392,7 +393,7 @@ def list_active_shifts(
         .order_by(CashierShift.opened_at.asc())
     ).scalars().all()
 
-    return [ShiftResponse.model_validate(s) for s in shifts]
+    return [_to_response(db, s) for s in shifts]
 
 
 # ===========================================================================
@@ -421,7 +422,7 @@ def list_shifts_by_status(
     q = q.order_by(CashierShift.opened_at.desc()).limit(100)
 
     shifts = db.execute(q).scalars().all()
-    return [ShiftResponse.model_validate(s) for s in shifts]
+    return [_to_response(db, s) for s in shifts]
 
 
 # ===========================================================================
@@ -452,7 +453,7 @@ def get_shift_detail(
         else None
     )
     return CurrentShiftResponse(
-        shift=ShiftResponse.model_validate(shift),
+        shift=_to_response(db, shift),
         expected_cash=expected,
     )
 
@@ -460,6 +461,15 @@ def get_shift_detail(
 # ===========================================================================
 # Helpers
 # ===========================================================================
+def _to_response(db: Session, shift: CashierShift) -> ShiftResponse:
+    """Helper to attach the cashier's name to the response."""
+    res = ShiftResponse.model_validate(shift)
+    user = db.get(User, shift.user_id)
+    if user:
+        res.cashier_name = user.full_name or user.email
+    return res
+
+
 def _lock_shift(db: Session, shift_id: UUID, org_id: UUID) -> CashierShift:
     shift = db.execute(
         select(CashierShift)

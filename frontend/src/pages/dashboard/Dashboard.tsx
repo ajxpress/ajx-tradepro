@@ -137,6 +137,24 @@ const getProfileText = (...values: unknown[]): string | null => {
   return null;
 };
 
+const getShiftCashierName = (shift: CashierShift): string => {
+  const data = shift as any;
+  const candidates = [
+    data.cashier_name,
+    data.staff_name,
+    data.full_name,
+    data.user_name,
+    data.cashier?.full_name,
+    data.cashier?.name,
+    data.staff?.full_name,
+    data.staff?.name,
+    data.user?.full_name,
+    data.user?.name,
+  ];
+  const name = candidates.find((value) => typeof value === "string" && value.trim());
+  return name ? String(name).trim() : "Cashier";
+};
+
 // ==========================================
 // DASHBOARD COMPONENT
 // ==========================================
@@ -187,11 +205,24 @@ export default function Dashboard() {
   const [viewCurrentBranchOnly, setViewCurrentBranchOnly] = useState(
     user?.role !== "OWNER"
   );
+  const [dateRange, setDateRange] = useState<"today" | "7days" | "30days" | "year">("30days");
   const today = new Date();
-  const thirtyDaysAgo = new Date();
-  thirtyDaysAgo.setDate(today.getDate() - 30);
-  const fromDate = format(thirtyDaysAgo, "yyyy-MM-dd");
+  const rangeStart = new Date(today);
+  if (dateRange === "today") {
+    // Keep today's date as the start of the selected range.
+  } else if (dateRange === "7days") {
+    rangeStart.setDate(today.getDate() - 6);
+  } else if (dateRange === "30days") {
+    rangeStart.setDate(today.getDate() - 29);
+  } else {
+    rangeStart.setMonth(0, 1);
+  }
+  const fromDate = format(rangeStart, "yyyy-MM-dd");
   const toDate = format(today, "yyyy-MM-dd");
+  const dateRangeLabel =
+    dateRange === "today" ? "Today" :
+      dateRange === "7days" ? "Last 7 Days" :
+        dateRange === "year" ? "This Year" : "Last 30 Days";
   const activeBranchId = viewCurrentBranchOnly ? user?.branch_id : null;
   const branchQuery = activeBranchId ? `&branch_id=${activeBranchId}` : "";
   const cacheSuffix = activeBranchId || "all";
@@ -308,7 +339,7 @@ export default function Dashboard() {
   // ==========================================
   const { data: summary, isLoading: isSummaryLoading } =
     useCachedFetch<SalesSummary>(
-      `dashboard-sales-${cacheSuffix}`,
+      `dashboard-sales-${cacheSuffix}-${fromDate}-${toDate}`,
       `/reports/sales-summary?from_date=${fromDate}&to_date=${toDate}${branchQuery}`
     );
 
@@ -320,13 +351,13 @@ export default function Dashboard() {
   );
 
   const { data: summaryData, isLoading: isPaymentLoading } = useCachedFetch<any>(
-    `dashboard-payments-${cacheSuffix}`,
+    `dashboard-payments-${cacheSuffix}-${fromDate}-${toDate}`,
     `/reports/profit-and-loss?from_date=${fromDate}&to_date=${toDate}${branchQuery}`
   );
 
   const { data: topProductsData, isLoading: isTopProductsLoading } =
     useCachedFetch<TopProduct[]>(
-      `dashboard-top-products-${cacheSuffix}`,
+      `dashboard-top-products-${cacheSuffix}-${fromDate}-${toDate}`,
       `/reports/profit-per-product?from_date=${fromDate}&to_date=${toDate}${branchQuery}`
     );
 
@@ -569,7 +600,7 @@ export default function Dashboard() {
                 <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
                 <div className="text-xs">
                   <div className="font-bold text-green-900">
-                    Cashier {s.id.slice(0, 6)}
+                    {getShiftCashierName(s)}
                   </div>
                   <div className="text-green-700">
                     Expected: KES {Number(s.expected_cash || 0).toLocaleString()}
@@ -702,34 +733,50 @@ export default function Dashboard() {
             Dashboard Overview
           </h1>
           <p className="text-sm text-slate-500">
-            Performance metrics for the last 30 days.
+            Performance metrics for {dateRangeLabel.toLowerCase()}.
           </p>
         </div>
 
-        {user?.role === "OWNER" && (
-          <div className="flex bg-slate-200/50 p-1 rounded-xl">
-            <button
-              onClick={() => setViewCurrentBranchOnly(false)}
-              className={`flex items-center gap-2 px-4 py-2 text-sm font-bold rounded-lg transition-all ${!viewCurrentBranchOnly
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex items-center gap-2 text-xs font-semibold text-slate-600">
+            <CalendarDays size={15} />
+            <span className="sr-only">Dashboard date range</span>
+            <select
+              value={dateRange}
+              onChange={(event) => setDateRange(event.target.value as typeof dateRange)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+            >
+              <option value="today">Today</option>
+              <option value="7days">Last 7 Days</option>
+              <option value="30days">Last 30 Days</option>
+              <option value="year">This Year</option>
+            </select>
+          </label>
+          {user?.role === "OWNER" && (
+            <div className="flex bg-slate-200/50 p-1 rounded-xl">
+              <button
+                onClick={() => setViewCurrentBranchOnly(false)}
+                className={`flex items-center gap-2 px-4 py-2 text-sm font-bold rounded-lg transition-all ${!viewCurrentBranchOnly
                   ? "bg-white text-slate-900 shadow-sm"
                   : "text-slate-500 hover:text-slate-700"
-                }`}
-            >
-              <Globe size={16} />
-              All Branches
-            </button>
-            <button
-              onClick={() => setViewCurrentBranchOnly(true)}
-              className={`flex items-center gap-2 px-4 py-2 text-sm font-bold rounded-lg transition-all ${viewCurrentBranchOnly
+                  }`}
+              >
+                <Globe size={16} />
+                All Branches
+              </button>
+              <button
+                onClick={() => setViewCurrentBranchOnly(true)}
+                className={`flex items-center gap-2 px-4 py-2 text-sm font-bold rounded-lg transition-all ${viewCurrentBranchOnly
                   ? "bg-white text-slate-900 shadow-sm"
                   : "text-slate-500 hover:text-slate-700"
-                }`}
-            >
-              <Building2 size={16} />
-              Current Branch
-            </button>
-          </div>
-        )}
+                  }`}
+              >
+                <Building2 size={16} />
+                Current Branch
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
@@ -807,7 +854,7 @@ export default function Dashboard() {
               </h2>
             </div>
             <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">
-              Last 30 Days
+              {dateRangeLabel}
             </span>
           </div>
 
@@ -825,12 +872,12 @@ export default function Dashboard() {
                 >
                   <span
                     className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold mr-4 ${index === 0
-                        ? "bg-amber-100 text-amber-700"
-                        : index === 1
-                          ? "bg-slate-200 text-slate-700"
-                          : index === 2
-                            ? "bg-orange-100 text-orange-700"
-                            : "bg-slate-50 text-slate-500"
+                      ? "bg-amber-100 text-amber-700"
+                      : index === 1
+                        ? "bg-slate-200 text-slate-700"
+                        : index === 2
+                          ? "bg-orange-100 text-orange-700"
+                          : "bg-slate-50 text-slate-500"
                       }`}
                   >
                     {index + 1}
@@ -868,7 +915,7 @@ export default function Dashboard() {
               </h2>
             </div>
             <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">
-              Last 30 Days
+              {dateRangeLabel}
             </span>
           </div>
 

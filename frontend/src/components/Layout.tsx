@@ -33,7 +33,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Link,
   Outlet,
@@ -49,8 +49,6 @@ type NavigationItem = {
   icon: LucideIcon;
   permission?: string;
 };
-
-
 
 type GlobalLock = {
   message: string;
@@ -76,6 +74,42 @@ export default function Layout() {
   const [switching, setSwitching] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [loadingBranches, setLoadingBranches] = useState(false);
+
+  // Topbar scroll behavior
+  const [topbarHidden, setTopbarHidden] = useState(false);
+  const pageContentRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const scrollContainer = pageContentRef.current;
+    if (!scrollContainer) return;
+
+    let previousScrollTop = scrollContainer.scrollTop;
+
+    setTopbarHidden(false);
+
+    const handleScroll = () => {
+      const currentScrollTop = scrollContainer.scrollTop;
+      const difference = currentScrollTop - previousScrollTop;
+
+      if (currentScrollTop <= 12) {
+        setTopbarHidden(false);
+      } else if (difference > 4) {
+        setTopbarHidden(true);
+      } else if (difference < -4) {
+        setTopbarHidden(false);
+      }
+
+      previousScrollTop = currentScrollTop;
+    };
+
+    scrollContainer.addEventListener("scroll", handleScroll, {
+      passive: true,
+    });
+
+    return () => {
+      scrollContainer.removeEventListener("scroll", handleScroll);
+    };
+  }, [location.pathname]);
 
   const isOwner = Boolean(user?.role?.toUpperCase().includes("OWNER"));
 
@@ -503,7 +537,11 @@ export default function Layout() {
           </aside>
 
           <div className="ajx-main-area">
-            <header className="ajx-topbar">
+            <header
+              className={`ajx-topbar ${topbarHidden ? "ajx-topbar-hidden" : ""
+                }`}
+              aria-hidden={topbarHidden}
+            >
               <div className="ajx-topbar-left">
                 <button
                   type="button"
@@ -538,7 +576,10 @@ export default function Layout() {
               </div>
             </header>
 
-            <main className="ajx-page-content">
+            <main
+              ref={pageContentRef}
+              className="ajx-page-content"
+            >
               <Outlet
                 context={{
                   currentBranchName,

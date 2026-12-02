@@ -20,6 +20,7 @@ from app.models.supplier import Supplier
 from app.models.purchase import Purchase
 from app.models.expense import Expense
 from app.models.payment import Payment, PaymentAllocation
+from app.models.daily_session import DailySession
 from app.schemas.reports import (
     DailyFinancialSummary,
     LowStockRow,
@@ -282,8 +283,6 @@ def low_stock(
     _check_reports_access(current_user)
     target_branch_id = _resolve_branch_scope(current_user, branch_id)
 
-    # Note: If Product gets a branch_id in the future, add it to this filter.
-    # Currently, products are organization-wide.
     stmt = (
         select(Product)
         .where(
@@ -836,3 +835,74 @@ def daily_financial_summary(
         expected_cash_in_drawer=expected_cash,
         payment_methods=payment_methods,
     )
+
+
+# -----------------------------------------------------------------------------
+# Phase 4C: Cashier Performance
+# -----------------------------------------------------------------------------
+@router.get("/cashier-performance")
+def cashier_performance(
+    *,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_user),
+    session_id: Optional[UUID] = None,
+):
+    """
+    Returns a ranked list of cashiers by revenue for a given session (or today).
+    Used by the Dashboard's "Top Cashier" card.
+    """
+    _check_reports_access(current_user)
+
+    filters = [
+        Order.organization_id == current_user.organization_id,
+        Order.status.in_([OrderStatus.PAID, OrderStatus.PARTIALLY_PAID]),
+    ]
+
+    # If a session_id is provided, look up the session's date range
+    if session_id:
+        session = db.execute(
+            select(DailySession).where(
+                DailySession.id == session_id,
+                DailySession.organization_id == current_user.organization_id
+            )
+        ).scalar_one_or_none()
+        
+        if session:
+            # Use payment_confirmed_at to match the session's business day
+            start_of_day = datetime.combine(session.session_date, time.min, tzinfo=timezone.utc)
+            end_of_day = datetime.combine(session.session_date, time.max, tzinfo=timezone.utc)
+            filters.append(Order.payment_confirmed_at >= start_of_day)
+            filters.append(Order.payment_confirmed_at <= end_of_day)
+    else:
+        # Default to today if no session_id
+        today = datetime.now(timezone.utc).date()
+        start_of_day = datetime.combine(today, time.min, tzinfo=timezone.utc)
+        end_of_day = datetime.combine(today, time.max, tzinfo=timezone.utc)
+        filters.append(Order.payment_confirmed_at >= start_of_day)
+        filters.append(Order.payment_confirmed_at <= end_of_day)
+
+    # Group by cashier_id and join User to get the name
+    stmt = (
+        select(
+            Order.cashier_id,
+            User.full_name,
+            func.count(Order.id).label("orders_count"),
+            func.coalesce(func.sum(Order.subtotal - Order.discount_total), 0).label("revenue")
+        )
+        .join(User, User.id == Order.cashier_id)
+        .where(and_(*filters))
+        .group_by(Order.cashier_id, User.full_name)
+        .order_by(func.coalesce(func.sum(Order.subtotal - Order.discount_total), 0).desc())
+    )
+
+    rows = db.execute(stmt).all()
+
+    return [
+        {
+            "user_id": str(r[0]),
+            "full_name": r[1] or "Unknown Cashier",
+            "orders_count": r[2],
+            "revenue": float(r[3] or 0)
+        }
+        for r in rows
+    ]

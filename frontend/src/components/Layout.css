@@ -1054,3 +1054,50 @@
         transition-duration: 0.01ms !important;
     }
 }
+
+
+/* =========================================
+   SMART TOPBAR — HIDE ON SCROLL DOWN
+   REAPPEAR ON SCROLL UP
+   ========================================= */
+
+.ajx-topbar {
+    flex: 0 0 72px;
+    box-sizing: border-box;
+    transition:
+        transform 240ms ease,
+        margin-bottom 240ms ease,
+        opacity 180ms ease;
+    will-change: transform, margin-bottom;
+}
+
+.ajx-topbar.ajx-topbar-hidden {
+    transform: translateY(-100%);
+    margin-bottom: -72px;
+    opacity: 0;
+    pointer-events: none;
+}
+
+/* Keep the page content as the scroll container */
+.ajx-page-content {
+    min-height: 0;
+    overscroll-behavior: contain;
+}
+
+/* Mobile */
+@media (max-width: 760px) {
+    .ajx-topbar {
+        flex-basis: 64px;
+    }
+
+    .ajx-topbar.ajx-topbar-hidden {
+        margin-bottom: -64px;
+    }
+}
+
+/* Accessibility */
+@media (prefers-reduced-motion: reduce) {
+    .ajx-topbar {
+        transition: none !important;
+    }
+}
