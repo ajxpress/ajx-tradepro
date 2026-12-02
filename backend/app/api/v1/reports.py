@@ -924,3 +924,72 @@ def cashier_performance(
         }
         for r in rows
     ]
+
+
+# -----------------------------------------------------------------------------
+# Phase 2: Financial Dashboard Trend
+# -----------------------------------------------------------------------------
+@router.get("/financial-trend")
+def financial_trend(
+    *,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_user),
+    from_date: date = Query(...),
+    to_date: date = Query(...),
+    branch_id: Optional[UUID] = None,
+):
+    """
+    Returns daily/weekly/monthly sales and profit trend.
+    Auto-selects granularity based on range length:
+      - <= 31 days: grouped by day
+      - <= 120 days: grouped by week
+      - > 120 days: grouped by month
+    """
+    _check_reports_access(current_user)
+    target_branch_id = _resolve_branch_scope(current_user, branch_id)
+
+    span_days = (to_date - from_date).days
+    if span_days <= 31:
+        group_format = "YYYY-MM-DD"  # Day
+    elif span_days <= 120:
+        group_format = "IYYY-IW"     # Week
+    else:
+        group_format = "YYYY-MM"     # Month
+
+    filters = [
+        Order.organization_id == current_user.organization_id,
+        Order.status.in_([OrderStatus.PAID, OrderStatus.PARTIALLY_PAID]),
+        *_timestamp_range(Order.payment_confirmed_at, from_date, to_date),
+    ]
+    if target_branch_id:
+        filters.append(Order.branch_id == target_branch_id)
+
+    # Postgres specific date_trunc logic
+    date_trunc = func.date_trunc(
+        'week' if group_format == 'IYYY-IW' else ('month' if group_format == 'YYYY-MM' else 'day'),
+        Order.payment_confirmed_at
+    )
+
+    stmt = (
+        select(
+            date_trunc.label("period"),
+            func.coalesce(func.sum(Order.subtotal - Order.discount_total), 0).label("revenue"),
+            func.coalesce(func.sum(Order.gross_profit), 0).label("profit"),
+            func.count(Order.id).label("orders")
+        )
+        .where(and_(*filters))
+        .group_by(date_trunc)
+        .order_by(date_trunc)
+    )
+
+    rows = db.execute(stmt).all()
+
+    return [
+        {
+            "date": r.period.isoformat() if hasattr(r.period, "isoformat") else str(r.period),
+            "revenue": float(r.revenue or 0),
+            "profit": float(r.profit or 0),
+            "orders": r.orders,
+        }
+        for r in rows
+    ]
