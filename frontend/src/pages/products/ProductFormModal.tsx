@@ -497,8 +497,8 @@ export default function ProductFormModal({
                   value={sku}
                   onChange={(e) => setSku(e.target.value)}
                   className={`w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:outline-none ${isEdit
-                      ? "bg-slate-100 text-slate-500"
-                      : "focus:ring-2 focus:ring-blue-500"
+                    ? "bg-slate-100 text-slate-500"
+                    : "focus:ring-2 focus:ring-blue-500"
                     }`}
                 />
               </div>
@@ -564,6 +564,7 @@ export default function ProductFormModal({
                 </label>
                 <input
                   type="number"
+                  step="any"
                   value={reorderLevel}
                   onChange={(e) => setReorderLevel(e.target.value)}
                   className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
@@ -622,16 +623,16 @@ export default function ProductFormModal({
                       <div
                         key={code}
                         className={`flex items-center gap-2 px-2.5 py-1.5 rounded-md border text-sm ${isPrimary
-                            ? "bg-emerald-100 border-emerald-400"
-                            : "bg-white border-emerald-300"
+                          ? "bg-emerald-100 border-emerald-400"
+                          : "bg-white border-emerald-300"
                           }`}
                       >
                         <button
                           type="button"
                           onClick={() => setAsPrimary(code)}
                           className={`flex-shrink-0 ${isPrimary
-                              ? "text-emerald-600"
-                              : "text-slate-300 hover:text-emerald-500"
+                            ? "text-emerald-600"
+                            : "text-slate-300 hover:text-emerald-500"
                             }`}
                           title={
                             isPrimary
@@ -673,8 +674,8 @@ export default function ProductFormModal({
                           onClick={() => removeBarcode(code)}
                           disabled={!canDelete}
                           className={`p-1.5 rounded ${canDelete
-                              ? "text-red-500 hover:bg-red-50"
-                              : "text-slate-300 cursor-not-allowed"
+                            ? "text-red-500 hover:bg-red-50"
+                            : "text-slate-300 cursor-not-allowed"
                             }`}
                           title={
                             canDelete
@@ -758,7 +759,7 @@ export default function ProductFormModal({
                 </label>
                 <input
                   type="number"
-                  step="0.01"
+                  step="any"
                   value={unitsPerBuyingUnit}
                   onChange={(e) => setUnitsPerBuyingUnit(e.target.value)}
                   className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
@@ -771,7 +772,7 @@ export default function ProductFormModal({
                 </label>
                 <input
                   type="number"
-                  step="0.01"
+                  step="any"
                   value={buyingCostPerUnit}
                   onChange={(e) => setBuyingCostPerUnit(e.target.value)}
                   className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
@@ -852,7 +853,7 @@ export default function ProductFormModal({
                         <input
                           required
                           type="number"
-                          step="0.01"
+                          step="any"
                           value={tier.base_unit_quantity}
                           onChange={(e) =>
                             updateTier(
@@ -872,7 +873,7 @@ export default function ProductFormModal({
                         <input
                           required
                           type="number"
-                          step="0.01"
+                          step="any"
                           value={tier.price}
                           onChange={(e) =>
                             updateTier(index, "price", e.target.value)
@@ -888,8 +889,7 @@ export default function ProductFormModal({
                         <input
                           required
                           type="number"
-                          min="0"
-                          step="0.01"
+                          step="any"
                           value={tier.wholesale_price}
                           onChange={(e) =>
                             updateTier(
@@ -905,8 +905,8 @@ export default function ProductFormModal({
                       <div className="md:col-span-2">
                         <div
                           className={`text-xs ${profitPerTier >= 0
-                              ? "text-green-700"
-                              : "text-red-700"
+                            ? "text-green-700"
+                            : "text-red-700"
                             }`}
                         >
                           Profit: KES {profitPerTier.toFixed(2)} (
@@ -966,8 +966,7 @@ export default function ProductFormModal({
                             <input
                               required
                               type="number"
-                              min="0.000001"
-                              step="0.01"
+                              step="any"
                               value={quantityTier.minimum_quantity}
                               onChange={(e) =>
                                 updateQuantityPriceTier(
@@ -988,8 +987,7 @@ export default function ProductFormModal({
                             <input
                               required
                               type="number"
-                              min="0"
-                              step="0.01"
+                              step="any"
                               value={quantityTier.unit_price}
                               onChange={(e) =>
                                 updateQuantityPriceTier(
@@ -1043,8 +1041,7 @@ export default function ProductFormModal({
 
             <input
               type="number"
-              min="0.000001"
-              step="0.01"
+              step="any"
               value={minimumWholesaleQuantity}
               onChange={(e) =>
                 setMinimumWholesaleQuantity(e.target.value)
@@ -1067,7 +1064,7 @@ export default function ProductFormModal({
 
                 <input
                   type="number"
-                  step="0.01"
+                  step="any"
                   value={taxRate}
                   onChange={(e) => setTaxRate(e.target.value)}
                   className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
@@ -1087,6 +1084,7 @@ export default function ProductFormModal({
 
                 <input
                   type="number"
+                  step="any"
                   value={warrantyDays}
                   onChange={(e) => setWarrantyDays(e.target.value)}
                   className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
@@ -1101,7 +1099,7 @@ export default function ProductFormModal({
 
                   <input
                     type="number"
-                    step="0.01"
+                    step="any"
                     value={openingStock}
                     onChange={(e) => setOpeningStock(e.target.value)}
                     className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
