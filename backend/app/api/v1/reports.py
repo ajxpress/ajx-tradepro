@@ -46,6 +46,24 @@ def _timestamp_range(column, from_date: date, to_date: date):
     return column >= start, column < end
 
 
+def _comparison_range(from_date: date, to_date: date) -> tuple[date, date]:
+    """
+    Return the immediately-preceding period of the same length.
+
+    Used for "vs previous period" comparisons.
+      - If range is 2024-11-01 to 2024-11-30 (30 days), previous is 2024-10-02 to 2024-10-31.
+      - If range is 2024-11-01 to 2024-11-30 (30 days) but last month has 31 days,
+        previous still uses the same day-span, not calendar month length.
+
+    This matches user intuition: "compare this 30-day window to the 30 days before it".
+    For calendar presets (this_month vs last_month), the FRONTEND sends the exact
+    previous date range so we get calendar-correct comparison, not span-correct.
+    """
+    span_days = (to_date - from_date).days + 1
+    prev_to = from_date - timedelta(days=1)
+    prev_from = prev_to - timedelta(days=span_days - 1)
+    return prev_from, prev_to
+
 def _check_reports_access(user: User):
     if user.role not in [Role.OWNER, Role.MANAGER, Role.ACCOUNTANT]:
         raise HTTPException(status_code=403, detail="Not enough permissions")
