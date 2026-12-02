@@ -94,7 +94,7 @@ export default function CashTransferModal({
     };
 
     return (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/50 p-4">
+        <div className="fixed inset-0 z-[999] flex items-center justify-center bg-black/50 p-4">
             <div className="bg-white rounded-xl shadow-xl w-full max-w-md">
                 <div className="p-5 border-b border-slate-200 flex items-center justify-between">
                     <div>
@@ -129,7 +129,8 @@ export default function CashTransferModal({
                             <option value="">Select source shift…</option>
                             {activeShifts.map((s) => (
                                 <option key={s.id} value={s.id}>
-                                    {s.user_id === effectiveUserId ? "(You) " : ""}Shift {s.id.slice(0, 8)} — Expected KES {Number(s.expected_cash || 0).toLocaleString()}
+                                    {s.user_id === effectiveUserId ? "(You) " : ""}
+                                    {s.cashier_name || `Shift ${s.id.slice(0, 8)}`} — Expected KES {Number(s.expected_cash || 0).toLocaleString()}
                                 </option>
                             ))}
                         </select>
@@ -151,7 +152,7 @@ export default function CashTransferModal({
                                 .filter((s) => s.id !== sourceShiftId)
                                 .map((s) => (
                                     <option key={s.id} value={s.id}>
-                                        Shift {s.id.slice(0, 8)} — Expected KES {Number(s.expected_cash || 0).toLocaleString()}
+                                        {s.cashier_name || `Shift ${s.id.slice(0, 8)}`} — Expected KES {Number(s.expected_cash || 0).toLocaleString()}
                                     </option>
                                 ))}
                         </select>
@@ -171,7 +172,7 @@ export default function CashTransferModal({
                             required
                             type="number"
                             min="1"
-                            step="0.01"
+                            step="any"
                             value={amount}
                             onChange={(e) => setAmount(e.target.value)}
                             placeholder="e.g. 5000"
