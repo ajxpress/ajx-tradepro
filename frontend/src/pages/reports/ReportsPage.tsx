@@ -242,7 +242,7 @@ export default function ReportsPage() {
                     />
                     <Tooltip
                       formatter={(value: any) => fmt(value)}
-                      labelFormatter={(label) => format(new Date(label), "MMM d, yyyy")}
+                      labelFormatter={(label: any) => format(new Date(label), "MMM d, yyyy")}
                     />
                     <Legend verticalAlign="top" height={36} iconType="circle" />
                     <Line type="monotone" name="Revenue" dataKey="revenue" stroke="#3b82f6" strokeWidth={3} dot={false} />
