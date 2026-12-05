@@ -1,11 +1,9 @@
-from __future__ import annotations
-
-from datetime import date
+from datetime import date as date_type
 from decimal import Decimal
 from typing import List, Optional
 from uuid import UUID
+from pydantic import BaseModel, Field
 
-from pydantic import BaseModel
 
 
 class SalesSummary(BaseModel):
@@ -86,6 +84,9 @@ class ProfitAndLossResponse(BaseModel):
     gross_profit: Decimal
     gross_margin_pct: Decimal
     wastage_loss: Decimal
+    # New (Phase A). Optional so older consumers don't break.
+    returns_revenue_reduction: Decimal = Decimal("0")
+    returns_cogs_reduction: Decimal = Decimal("0")
     repair_parts_cost: Decimal
     repair_labor_revenue: Decimal
     operating_expenses: Decimal  # <-- Added to match your report logic
@@ -124,22 +125,34 @@ class PaymentMethodSummary(BaseModel):
 
 
 class DailyFinancialSummary(BaseModel):
-    date: date
-    total_revenue: Decimal
-    gross_profit: Decimal
-    
+    # Kept for compatibility with existing single-day API consumers.
+    # It is None when the request covers multiple days.
+    #
+    # NOTE: 'date_type' alias is used for the annotation because the field
+    # name 'date' shadows 'datetime.date' during Pydantic class construction,
+    # which caused the annotation to resolve to NoneType.
+    date: Optional[date_type] = None
+
+    # Date range represented by this report.
+    from_date: Optional[date_type] = None
+    to_date: Optional[date_type] = None
+
+    total_revenue: Decimal = Decimal("0.00")
+    gross_profit: Decimal = Decimal("0.00")
+
     # Tender breakdown
-    cash_collected: Decimal
-    mpesa_collected: Decimal
-    card_collected: Decimal
-    bank_collected: Decimal
-    credit_issued: Decimal
-    
+    cash_collected: Decimal = Decimal("0.00")
+    mpesa_collected: Decimal = Decimal("0.00")
+    card_collected: Decimal = Decimal("0.00")
+    bank_collected: Decimal = Decimal("0.00")
+    credit_issued: Decimal = Decimal("0.00")
+
     # Adjustments
-    total_discounts: Decimal
-    total_returns: Decimal
-    total_expenses: Decimal
-    
-    # Reconciliation
-    expected_cash_in_drawer: Decimal
-    payment_methods: List[PaymentMethodSummary]
+    total_discounts: Decimal = Decimal("0.00")
+    total_returns: Decimal = Decimal("0.00")
+    total_expenses: Decimal = Decimal("0.00")
+
+    # Cash reconciliation
+    expected_cash_in_drawer: Decimal = Decimal("0.00")
+
+    payment_methods: List[PaymentMethodSummary] = Field(default_factory=list)
