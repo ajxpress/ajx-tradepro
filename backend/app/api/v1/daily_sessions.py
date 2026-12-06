@@ -1,4 +1,5 @@
-from datetime import date, datetime, timezone
+
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Optional
 from uuid import UUID
@@ -19,232 +20,470 @@ from app.schemas.daily_session import (
     DailySessionResponse,
     LiveSessionSummaryResponse,
     OpenSessionRequest,
-    OpeningBalanceEntry,
-    ClosingBalanceEntry,
 )
 from app.services.branch_payment_channels import get_enabled_channels
 from app.services.branch_time import branch_today
-from app.services.session_finance import _normalise_detail, summarise_channel
+from app.services.session_finance import (
+    _normalise_detail,
+    summarise_channel,
+)
 
 router = APIRouter(prefix="/daily-sessions", tags=["daily_sessions"])
 
-_ALLOWED_OPEN = {Role.OWNER, Role.MANAGER, Role.CASHIER}
-_ALLOWED_CLOSE = {Role.OWNER, Role.MANAGER, Role.CASHIER}
-_ALLOWED_VIEW = {Role.OWNER, Role.MANAGER, Role.ACCOUNTANT, Role.CASHIER}
+
+# Money-entry permissions are intentionally restricted.
+# CASHIER and ACCOUNTANT can view sessions but cannot enter balances.
+_ALLOWED_OPEN = {Role.OWNER, Role.MANAGER}
+_ALLOWED_CLOSE = {Role.OWNER, Role.MANAGER}
+_ALLOWED_RESUME = {Role.OWNER, Role.MANAGER}
+_ALLOWED_VIEW = {
+    Role.OWNER,
+    Role.MANAGER,
+    Role.ACCOUNTANT,
+    Role.CASHIER,
+}
+
+
+def _require_role(current_user: User, allowed_roles: set[Role]) -> None:
+    if current_user.role not in allowed_roles:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to perform this action.",
+        )
 
 
 def _assert_branch_access(current_user: User, branch: Branch) -> None:
-    """Non-owner roles may only operate on their own branch."""
-    if current_user.role in (Role.OWNER,):
+    if branch.organization_id != current_user.organization_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Branch not found.",
+        )
+
+    if current_user.role == Role.OWNER:
         return
-    user_branch = getattr(current_user, "branch_id", None)
-    if user_branch is not None and user_branch != branch.id:
-        raise HTTPException(status_code=403, detail="You can only operate on your own branch")
+
+    user_branch_id = getattr(current_user, "branch_id", None)
+
+    if user_branch_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not assigned to a branch.",
+        )
+
+    if user_branch_id != branch.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have access to this branch.",
+        )
+
+
+def _method_value(method) -> str:
+    value = method.value if isinstance(method, PaymentMethod) else str(method)
+    value = value.strip().upper()
+
+    if not value:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Payment method cannot be empty.",
+        )
+
+    return value
+
+
+def _channel_key(method, detail: Optional[str]) -> tuple[str, str]:
+    return _method_value(method), _normalise_detail(detail)[0]
+
+
+def _get_session_and_branch(
+    db: Session,
+    session_id: UUID,
+    current_user: User,
+    for_update: bool = False,
+):
+    stmt = select(DailySession).where(
+        DailySession.id == session_id,
+        DailySession.organization_id == current_user.organization_id,
+    )
+
+    if for_update:
+        stmt = stmt.with_for_update()
+
+    session = db.execute(stmt).scalar_one_or_none()
+
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Daily session not found.",
+        )
+
+    branch = db.execute(
+        select(Branch).where(
+            Branch.id == session.branch_id,
+            Branch.organization_id == current_user.organization_id,
+        )
+    ).scalar_one_or_none()
+
+    if branch is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Branch not found.",
+        )
+
+    _assert_branch_access(current_user, branch)
+
+    return session, branch
 
 
 def _ensure_channel_row(
     db: Session,
-    *,
     session: DailySession,
     method: str,
     detail: Optional[str],
     opening_balance: Decimal,
 ) -> SessionPaymentChannel:
-    """Idempotently create or return a channel row for this session."""
+    method_value = _method_value(method)
     detail_key, detail_clean = _normalise_detail(detail)
+
     existing = db.execute(
         select(SessionPaymentChannel).where(
+            SessionPaymentChannel.organization_id == session.organization_id,
             SessionPaymentChannel.session_id == session.id,
-            SessionPaymentChannel.method == method,
+            SessionPaymentChannel.method == method_value,
             SessionPaymentChannel.detail_key == detail_key,
         )
     ).scalar_one_or_none()
-    if existing:
-        return existing
+
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Duplicate opening channel: {method_value} {detail_key}".strip(),
+        )
+
     row = SessionPaymentChannel(
         organization_id=session.organization_id,
         session_id=session.id,
-        method=method,
+        method=method_value,
         detail_key=detail_key,
         detail=detail_clean,
         opening_balance=opening_balance,
     )
+
     db.add(row)
     return row
 
 
-@router.post("/open", response_model=DailySessionResponse, status_code=status.HTTP_201_CREATED)
-def open_session(
-    *,
-    db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.get_current_user),
-    payload: OpenSessionRequest,
-) -> DailySessionResponse:
-    if current_user.role not in _ALLOWED_OPEN:
-        raise HTTPException(status_code=403, detail="Not enough permissions")
+def _configured_channel_values(channel) -> tuple[str, Optional[str]]:
+    """
+    Supports the dictionary/object channel configurations returned by
+    branch payment-channel settings.
+    """
+    if isinstance(channel, dict):
+        method = channel.get("method")
+        detail = channel.get("detail")
+    else:
+        method = getattr(channel, "method", None)
+        detail = getattr(channel, "detail", None)
 
-    branch = db.get(Branch, payload.branch_id)
-    if not branch or branch.organization_id != current_user.organization_id:
-        raise HTTPException(status_code=404, detail="Branch not found")
+    if method is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="A configured payment channel has no payment method.",
+        )
+
+    return _method_value(method), detail
+
+
+def _get_session_channels(db: Session, session_id: UUID):
+    return db.execute(
+        select(SessionPaymentChannel)
+        .where(SessionPaymentChannel.session_id == session_id)
+        .order_by(
+            SessionPaymentChannel.method,
+            SessionPaymentChannel.detail_key,
+        )
+    ).scalars().all()
+
+
+# ---------------------------------------------------------------------------
+# OPEN SESSION
+# ---------------------------------------------------------------------------
+
+@router.post(
+    "/open",
+    response_model=DailySessionResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def open_session(
+    payload: OpenSessionRequest,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_active_user),
+):
+    _require_role(current_user, _ALLOWED_OPEN)
+
+    # Lock the branch first. This serializes concurrent attempts to open
+    # a session for the same branch.
+    branch = db.execute(
+        select(Branch)
+        .where(
+            Branch.id == payload.branch_id,
+            Branch.organization_id == current_user.organization_id,
+        )
+        .with_for_update()
+    ).scalar_one_or_none()
+
+    if branch is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Branch not found.",
+        )
+
     _assert_branch_access(current_user, branch)
 
-    # Branch-local business day
     today = branch_today(branch.timezone)
 
-    existing = db.execute(
+    existing_sessions = db.execute(
         select(DailySession).where(
             DailySession.organization_id == current_user.organization_id,
-            DailySession.branch_id == payload.branch_id,
+            DailySession.branch_id == branch.id,
             DailySession.session_date == today,
             DailySession.status == "OPEN",
         )
-    ).scalar_one_or_none()
-    if existing:
-        raise HTTPException(status_code=400, detail="A session is already open for this branch today.")
+    ).scalars().all()
 
-    # Determine the opening balances to use.
-    # Priority: explicit 'channels' > 'opening_cash' > 'zero default from config'.
-    opening_entries: list[OpeningBalanceEntry] = []
-    
-    if payload.channels:
-        # De-dupe on (method, detail_key), keep last
-        seen: dict[tuple[str, str], OpeningBalanceEntry] = {}
-        for entry in payload.channels:
-            key = (entry.method, _normalise_detail(entry.detail)[0])
-            seen[key] = entry
-        opening_entries = list(seen.values())
-    elif payload.opening_cash is not None:
-        opening_entries = [
-            OpeningBalanceEntry(
-                method=PaymentMethod.CASH.value,
-                detail=None,
-                opening_balance=payload.opening_cash,
+    if existing_sessions:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A session is already open for this branch today.",
+        )
+
+    opening_entries = []
+
+    if payload.channels is not None:
+        if not payload.channels:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Provide at least one opening channel.",
             )
-        ]
-    elif payload.open_with_zero_balances:
-        # Read the branch config to generate 0-balance entries for all enabled channels
-        configured = get_enabled_channels(branch)
-        opening_entries = [
-            OpeningBalanceEntry(
-                method=c["method"],
-                detail=c["detail"],
-                opening_balance=Decimal("0.00"),
-            ) for c in configured
-        ]
-        # Fallback if branch has no config
-        if not opening_entries:
-            opening_entries = [
-                OpeningBalanceEntry(
-                    method=PaymentMethod.CASH.value,
-                    detail=None,
-                    opening_balance=Decimal("0.00"),
+
+        seen_keys = set()
+
+        for entry in payload.channels:
+            method = _method_value(entry.method)
+            detail_key, detail_clean = _normalise_detail(entry.detail)
+            key = (method, detail_key)
+
+            if key in seen_keys:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Duplicate opening channel: {method} {detail_key}".strip(),
                 )
-            ]
+
+            seen_keys.add(key)
+
+            opening_entries.append(
+                {
+                    "method": method,
+                    "detail": detail_clean,
+                    "detail_key": detail_key,
+                    "opening_balance": Decimal(str(entry.opening_balance)),
+                }
+            )
+
+    elif payload.opening_cash is not None:
+        opening_entries.append(
+            {
+                "method": PaymentMethod.CASH.value,
+                "detail": None,
+                "detail_key": "",
+                "opening_balance": Decimal(str(payload.opening_cash)),
+            }
+        )
+
+    elif payload.open_with_zero_balances:
+        enabled_channels = get_enabled_channels(branch)
+
+        seen_keys = set()
+
+        for channel in enabled_channels:
+            method, detail = _configured_channel_values(channel)
+            detail_key, detail_clean = _normalise_detail(detail)
+            key = (method, detail_key)
+
+            if key in seen_keys:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Duplicate configured payment channel: {method} {detail_key}".strip(),
+                )
+
+            seen_keys.add(key)
+
+            opening_entries.append(
+                {
+                    "method": method,
+                    "detail": detail_clean,
+                    "detail_key": detail_key,
+                    "opening_balance": Decimal("0.00"),
+                }
+            )
+
+        # A branch with no enabled channels still gets a cash drawer.
+        if not opening_entries:
+            opening_entries.append(
+                {
+                    "method": PaymentMethod.CASH.value,
+                    "detail": None,
+                    "detail_key": "",
+                    "opening_balance": Decimal("0.00"),
+                }
+            )
+
+    else:
+        # Normally prevented by the request schema, retained defensively.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Provide opening channels, opening_cash, or enable zero balances.",
+        )
+
+    cash_opening = next(
+        (
+            entry["opening_balance"]
+            for entry in opening_entries
+            if entry["method"] == PaymentMethod.CASH.value
+            and entry["detail_key"] == ""
+        ),
+        Decimal("0.00"),
+    )
 
     session = DailySession(
         organization_id=current_user.organization_id,
-        branch_id=payload.branch_id,
+        branch_id=branch.id,
         session_date=today,
         status="OPEN",
-        # Mirror CASH opening into legacy field
-        opening_cash=next(
-            (e.opening_balance for e in opening_entries
-             if e.method == PaymentMethod.CASH.value and not e.detail),
-            Decimal("0.00"),
-        ),
+        close_type="MANUAL",
+        opening_cash=cash_opening,
         opened_by_user_id=current_user.id,
         opened_at=datetime.now(timezone.utc),
     )
+
     db.add(session)
-    db.flush()  # get session.id
+    db.flush()
 
     for entry in opening_entries:
         _ensure_channel_row(
-            db,
+            db=db,
             session=session,
-            method=entry.method,
-            detail=entry.detail,
-            opening_balance=entry.opening_balance,
+            method=entry["method"],
+            detail=entry["detail"],
+            opening_balance=entry["opening_balance"],
         )
 
-    db.commit()
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
     db.refresh(session)
     return session
 
 
-@router.get("/current", response_model=Optional[DailySessionResponse])
+# ---------------------------------------------------------------------------
+# CURRENT OPEN SESSION
+# ---------------------------------------------------------------------------
+
+@router.get(
+    "/current",
+    response_model=Optional[DailySessionResponse],
+)
 def get_current_session(
-    *,
-    db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.get_current_user),
     branch_id: Optional[UUID] = None,
-) -> Optional[DailySessionResponse]:
-    """Return the OPEN session for the caller's branch today, or null."""
-    if current_user.role not in _ALLOWED_VIEW:
-        raise HTTPException(status_code=403, detail="Not enough permissions")
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_active_user),
+):
+    _require_role(current_user, _ALLOWED_VIEW)
 
-    target_branch = branch_id or getattr(current_user, "branch_id", None)
-    if target_branch is None:
-        raise HTTPException(status_code=400, detail="branch_id is required")
+    target_branch_id = branch_id or current_user.branch_id
 
-    branch = db.get(Branch, target_branch)
-    if not branch or branch.organization_id != current_user.organization_id:
-        raise HTTPException(status_code=404, detail="Branch not found")
+    if target_branch_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="branch_id is required.",
+        )
+
+    branch = db.execute(
+        select(Branch).where(
+            Branch.id == target_branch_id,
+            Branch.organization_id == current_user.organization_id,
+        )
+    ).scalar_one_or_none()
+
+    if branch is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Branch not found.",
+        )
+
     _assert_branch_access(current_user, branch)
 
-    # Branch-local business day
     today = branch_today(branch.timezone)
 
-    session = db.execute(
+    sessions = db.execute(
         select(DailySession).where(
             DailySession.organization_id == current_user.organization_id,
-            DailySession.branch_id == target_branch,
+            DailySession.branch_id == branch.id,
             DailySession.session_date == today,
             DailySession.status == "OPEN",
         )
-    ).scalar_one_or_none()
-    return session
-
-
-@router.get("/{session_id}/live-summary", response_model=LiveSessionSummaryResponse)
-def live_summary(
-    *,
-    db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.get_current_user),
-    session_id: UUID,
-) -> LiveSessionSummaryResponse:
-    if current_user.role not in _ALLOWED_VIEW:
-        raise HTTPException(status_code=403, detail="Not enough permissions")
-
-    session = db.execute(
-        select(DailySession).where(
-            DailySession.id == session_id,
-            DailySession.organization_id == current_user.organization_id,
-        )
-    ).scalar_one_or_none()
-    if not session:
-        raise HTTPException(status_code=404, detail="Session not found")
-
-    channel_rows = db.execute(
-        select(SessionPaymentChannel)
-        .where(SessionPaymentChannel.session_id == session.id)
-        .order_by(SessionPaymentChannel.method, SessionPaymentChannel.detail_key)
     ).scalars().all()
 
-    summaries: list[ChannelSummary] = []
-    for ch in channel_rows:
-        s = summarise_channel(
+    if len(sessions) > 1:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Multiple open sessions exist for this branch today. Please contact an administrator.",
+        )
+
+    return sessions[0] if sessions else None
+
+
+# ---------------------------------------------------------------------------
+# LIVE SESSION SUMMARY
+# ---------------------------------------------------------------------------
+
+@router.get(
+    "/{session_id}/live-summary",
+    response_model=LiveSessionSummaryResponse,
+)
+def get_live_session_summary(
+    session_id: UUID,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_active_user),
+):
+    _require_role(current_user, _ALLOWED_VIEW)
+
+    session, branch = _get_session_and_branch(
+        db,
+        session_id,
+        current_user,
+    )
+
+    channels = _get_session_channels(db, session.id)
+    summaries = []
+
+    for channel in channels:
+        summary = summarise_channel(
             db,
             organization_id=session.organization_id,
             branch_id=session.branch_id,
             session_date=session.session_date,
-            method=ch.method,
-            detail_key=ch.detail_key,
-            opening_balance=ch.opening_balance,
+            method=channel.method,
+            detail_key=channel.detail_key,
+            opening_balance=channel.opening_balance,
         )
-        s["actual_balance"] = ch.actual_balance
-        s["variance"] = ch.variance
-        summaries.append(ChannelSummary(**s))
+
+        summary["actual_balance"] = channel.actual_balance
+        summary["variance"] = channel.variance
+
+        summaries.append(ChannelSummary(**summary))
 
     return LiveSessionSummaryResponse(
         session_id=session.id,
@@ -254,121 +493,209 @@ def live_summary(
     )
 
 
-@router.post("/{session_id}/close", response_model=DailySessionResponse)
+# ---------------------------------------------------------------------------
+# CLOSE SESSION
+# ---------------------------------------------------------------------------
+
+@router.post(
+    "/{session_id}/close",
+    response_model=DailySessionResponse,
+)
 def close_session(
-    *,
-    db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.get_current_user),
     session_id: UUID,
     payload: CloseSessionRequest,
-) -> DailySessionResponse:
-    if current_user.role not in _ALLOWED_CLOSE:
-        raise HTTPException(status_code=403, detail="Not enough permissions")
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_active_user),
+):
+    _require_role(current_user, _ALLOWED_CLOSE)
 
-    session = db.execute(
-        select(DailySession).where(
-            DailySession.id == session_id,
-            DailySession.organization_id == current_user.organization_id,
-        ).with_for_update()
-    ).scalar_one_or_none()
-    if not session:
-        raise HTTPException(status_code=404, detail="Session not found")
+    session, branch = _get_session_and_branch(
+        db,
+        session_id,
+        current_user,
+        for_update=True,
+    )
+
     if session.status != "OPEN":
-        raise HTTPException(status_code=400, detail=f"Session is {session.status}, cannot close")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This session is not open.",
+        )
 
-    actuals: dict[tuple[str, str], Decimal] = {}
-    if payload.closing_channels:
-        for entry in payload.closing_channels:
-            dk, _ = _normalise_detail(entry.detail)
-            actuals[(entry.method, dk)] = entry.actual_balance
-    elif payload.actual_cash is not None:
-        actuals[(PaymentMethod.CASH.value, "")] = payload.actual_cash
+    channels = _get_session_channels(db, session.id)
 
-    channel_rows = db.execute(
-        select(SessionPaymentChannel).where(SessionPaymentChannel.session_id == session.id)
-    ).scalars().all()
-    if not channel_rows:
-        channel_rows = [
-            _ensure_channel_row(
-                db,
-                session=session,
-                method=PaymentMethod.CASH.value,
-                detail=None,
-                opening_balance=session.opening_cash,
+    # Backward compatibility for historical/legacy cash-only sessions.
+    if not channels:
+        _ensure_channel_row(
+            db=db,
+            session=session,
+            method=PaymentMethod.CASH.value,
+            detail=None,
+            opening_balance=Decimal(str(session.opening_cash or 0)),
+        )
+        db.flush()
+        channels = _get_session_channels(db, session.id)
+
+    actuals = {}
+
+    if payload.closing_channels is not None:
+        if not payload.closing_channels:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Provide at least one closing channel count.",
             )
-        ]
+
+        for entry in payload.closing_channels:
+            key = _channel_key(entry.method, entry.detail)
+
+            if key in actuals:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Duplicate closing channel: {key[0]} {key[1]}".strip(),
+                )
+
+            actuals[key] = Decimal(str(entry.actual_balance))
+
+    elif payload.actual_cash is not None:
+        # Legacy clients can close cash-only sessions.
+        actuals[
+            (PaymentMethod.CASH.value, "")
+        ] = Decimal(str(payload.actual_cash))
+
+    existing_keys = {
+        (channel.method.strip().upper(), channel.detail_key.strip().upper())
+        for channel in channels
+    }
+
+    unknown_keys = set(actuals.keys()) - existing_keys
+
+    if unknown_keys:
+        unknown = ", ".join(
+            f"{method}/{detail or 'DEFAULT'}"
+            for method, detail in sorted(unknown_keys)
+        )
+
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Closing counts contain channels that are not part of this session: {unknown}.",
+        )
+
+    missing_keys = existing_keys - set(actuals.keys())
+
+    if missing_keys:
+        missing = ", ".join(
+            f"{method}/{detail or 'DEFAULT'}"
+            for method, detail in sorted(missing_keys)
+        )
+
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Please enter closing counts for every session channel. Missing: {missing}.",
+        )
 
     now = datetime.now(timezone.utc)
-    legacy_cash_expected: Optional[Decimal] = None
-    legacy_cash_actual: Optional[Decimal] = None
-    legacy_cash_variance: Optional[Decimal] = None
 
-    for ch in channel_rows:
+    for channel in channels:
+        key = (
+            channel.method.strip().upper(),
+            channel.detail_key.strip().upper(),
+        )
+
+        actual = actuals[key]
+
         summary = summarise_channel(
             db,
             organization_id=session.organization_id,
             branch_id=session.branch_id,
             session_date=session.session_date,
-            method=ch.method,
-            detail_key=ch.detail_key,
-            opening_balance=ch.opening_balance,
+            method=channel.method,
+            detail_key=channel.detail_key,
+            opening_balance=channel.opening_balance,
         )
-        expected = summary["expected_balance"]
-        actual = actuals.get((ch.method, ch.detail_key))
-        if actual is None:
-            actual = None
-            variance = None
-        else:
-            variance = actual - expected
 
-        ch.expected_balance = expected
-        ch.actual_balance = actual
-        ch.variance = variance
-        ch.closed_at = now
-        ch.computed_at = now
+        expected = Decimal(str(summary["expected_balance"]))
+        variance = actual - expected
 
-        if ch.method == PaymentMethod.CASH.value and ch.detail_key == "":
-            legacy_cash_expected = expected
-            legacy_cash_actual = actual
-            legacy_cash_variance = variance
+        channel.expected_balance = expected
+        channel.actual_balance = actual
+        channel.variance = variance
+        channel.closed_at = now
+        channel.computed_at = now
 
-    if legacy_cash_expected is not None:
-        session.expected_cash = legacy_cash_expected
-        session.actual_cash = legacy_cash_actual
-        session.variance = legacy_cash_variance
+        # Maintain legacy DailySession cash fields for existing clients.
+        if (
+            channel.method.strip().upper() == PaymentMethod.CASH.value
+            and not channel.detail_key.strip()
+        ):
+            session.expected_cash = expected
+            session.actual_cash = actual
+            session.variance = variance
 
-    session.closed_by_user_id = current_user.id
-    session.closed_at = now
-    session.notes = payload.notes
     session.status = "CLOSED"
     session.close_type = "MANUAL"
+    session.closed_by_user_id = current_user.id
+    session.closed_at = now
+    session.auto_closed_at = None
 
-    db.commit()
+    if payload.notes is not None:
+        session.notes = payload.notes
+
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
     db.refresh(session)
     return session
 
 
-@router.post("/{session_id}/resume", response_model=DailySessionResponse)
+# ---------------------------------------------------------------------------
+# RESUME SESSION
+# ---------------------------------------------------------------------------
+
+@router.post(
+    "/{session_id}/resume",
+    response_model=DailySessionResponse,
+)
 def resume_session(
-    *,
-    db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.get_current_user),
     session_id: UUID,
-) -> DailySessionResponse:
-    """
-    Resume a session that was closed earlier today by mistake.
-    Only allowed if:
-      - The session belongs to TODAY (branch timezone)
-      - The session is CLOSED (not OPEN)
-      - close_type == MANUAL (not AUTO)
-      - No other OPEN session exists today
-    Only OWNER or MANAGER can resume.
-    """
-    if current_user.role not in {Role.OWNER, Role.MANAGER}:
-        raise HTTPException(
-            status_code=403,
-            detail="Only owners or managers can resume a session",
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_active_user),
+):
+    _require_role(current_user, _ALLOWED_RESUME)
+
+    # First read the session to identify its branch.
+    initial_session = db.execute(
+        select(DailySession).where(
+            DailySession.id == session_id,
+            DailySession.organization_id == current_user.organization_id,
         )
+    ).scalar_one_or_none()
+
+    if initial_session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Daily session not found.",
+        )
+
+    # Use the same lock order as opening: branch first, then session.
+    branch = db.execute(
+        select(Branch)
+        .where(
+            Branch.id == initial_session.branch_id,
+            Branch.organization_id == current_user.organization_id,
+        )
+        .with_for_update()
+    ).scalar_one_or_none()
+
+    if branch is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Branch not found.",
+        )
+
+    _assert_branch_access(current_user, branch)
 
     session = db.execute(
         select(DailySession)
@@ -379,44 +706,49 @@ def resume_session(
         .with_for_update()
     ).scalar_one_or_none()
 
-    if not session:
-        raise HTTPException(status_code=404, detail="Session not found")
-
-    branch = db.get(Branch, session.branch_id)
-    if not branch:
-        raise HTTPException(status_code=404, detail="Branch not found")
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Daily session not found.",
+        )
 
     today = branch_today(branch.timezone)
 
     if session.session_date != today:
         raise HTTPException(
-            status_code=400,
-            detail="Only today's sessions can be resumed. Use a new session for past days.",
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only today's session can be resumed.",
         )
 
     if session.status == "OPEN":
-        raise HTTPException(status_code=400, detail="Session is already open")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This session is already open.",
+        )
 
     if session.close_type == "AUTO":
         raise HTTPException(
-            status_code=400,
-            detail="Auto-closed sessions cannot be resumed. The day has ended — open a new session.",
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Automatically closed sessions cannot be resumed.",
         )
 
-    other_open = db.execute(
+    other_open_sessions = db.execute(
         select(DailySession).where(
             DailySession.organization_id == current_user.organization_id,
             DailySession.branch_id == session.branch_id,
-            DailySession.session_date == today,
+            DailySession.session_date == session.session_date,
             DailySession.status == "OPEN",
             DailySession.id != session.id,
         )
-    ).scalar_one_or_none()
-    if other_open:
+    ).scalars().all()
+
+    if other_open_sessions:
         raise HTTPException(
-            status_code=400,
+            status_code=status.HTTP_409_CONFLICT,
             detail="Another session is already open for this branch today.",
         )
+
+    now = datetime.now(timezone.utc)
 
     session.status = "OPEN"
     session.closed_by_user_id = None
@@ -425,50 +757,107 @@ def resume_session(
     session.close_type = "MANUAL"
     session.resumed_count = (session.resumed_count or 0) + 1
 
-    # Clear the closed state on channel rows
-    channel_rows = db.execute(
-        select(SessionPaymentChannel).where(SessionPaymentChannel.session_id == session.id)
-    ).scalars().all()
-    for ch in channel_rows:
-        ch.actual_balance = None
-        ch.variance = None
-        ch.closed_at = None
+    for channel in _get_session_channels(db, session.id):
+        channel.actual_balance = None
+        channel.variance = None
+        channel.expected_balance = None
+        channel.closed_at = None
+        channel.computed_at = None
 
-    db.commit()
+    session.expected_cash = None
+    session.actual_cash = None
+    session.variance = None
+
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
     db.refresh(session)
     return session
 
 
-@router.get("", response_model=list[DailySessionResponse])
-def list_sessions(
-    *,
-    db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.get_current_user),
-) -> list[DailySessionResponse]:
-    if current_user.role not in _ALLOWED_VIEW:
-        raise HTTPException(status_code=403, detail="Not enough permissions")
+# ---------------------------------------------------------------------------
+# LIST SESSIONS
+# ---------------------------------------------------------------------------
 
-    stmt = (
-        select(DailySession)
-        .where(DailySession.organization_id == current_user.organization_id)
-        .order_by(DailySession.session_date.desc())
+@router.get(
+    "/",
+    response_model=list[DailySessionResponse],
+)
+def list_sessions(
+    branch_id: Optional[UUID] = None,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_active_user),
+):
+    _require_role(current_user, _ALLOWED_VIEW)
+
+    stmt = select(DailySession).where(
+        DailySession.organization_id == current_user.organization_id
     )
+
+    if current_user.role == Role.OWNER:
+        if branch_id is not None:
+            branch = db.execute(
+                select(Branch).where(
+                    Branch.id == branch_id,
+                    Branch.organization_id == current_user.organization_id,
+                )
+            ).scalar_one_or_none()
+
+            if branch is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Branch not found.",
+                )
+
+            stmt = stmt.where(DailySession.branch_id == branch_id)
+
+    else:
+        if current_user.branch_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You are not assigned to a branch.",
+            )
+
+        if branch_id is not None and branch_id != current_user.branch_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You do not have access to this branch.",
+            )
+
+        stmt = stmt.where(
+            DailySession.branch_id == current_user.branch_id
+        )
+
+    stmt = stmt.order_by(
+        DailySession.session_date.desc(),
+        DailySession.opened_at.desc(),
+    )
+
     return db.execute(stmt).scalars().all()
 
 
-@router.get("/{session_id}", response_model=DailySessionResponse)
+# ---------------------------------------------------------------------------
+# GET ONE SESSION
+# ---------------------------------------------------------------------------
+
+@router.get(
+    "/{session_id}",
+    response_model=DailySessionResponse,
+)
 def get_session(
-    *,
-    db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.get_current_user),
     session_id: UUID,
-) -> DailySessionResponse:
-    session = db.execute(
-        select(DailySession).where(
-            DailySession.id == session_id,
-            DailySession.organization_id == current_user.organization_id,
-        )
-    ).scalar_one_or_none()
-    if not session:
-        raise HTTPException(status_code=404, detail="Session not found")
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_active_user),
+):
+    _require_role(current_user, _ALLOWED_VIEW)
+
+    session, _branch = _get_session_and_branch(
+        db,
+        session_id,
+        current_user,
+    )
+
     return session

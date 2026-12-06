@@ -1,10 +1,11 @@
+
 from __future__ import annotations
 
 from decimal import Decimal
 from typing import List, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.enums import PaymentMethod, RestockAction, ReturnStatus
 
@@ -19,7 +20,11 @@ class ReturnCreate(BaseModel):
     order_id: UUID
     reason: str
     refund_method: Optional[PaymentMethod] = PaymentMethod.CASH
-    items: List[ReturnItemCreate]
+    refund_method_detail: Optional[str] = Field(
+        default=None,
+        max_length=200,
+    )
+    items: List[ReturnItemCreate] = Field(..., min_length=1)
 
 
 class ReturnItemResponse(BaseModel):
@@ -40,7 +45,9 @@ class ReturnResponse(BaseModel):
     reason: str
     status: ReturnStatus
     refund_method: Optional[PaymentMethod]
+    refund_method_detail: Optional[str] = None
     refund_amount: Decimal
-    items: List[ReturnItemResponse] = []
+    items: List[ReturnItemResponse] = Field(default_factory=list)
 
     model_config = ConfigDict(from_attributes=True)
+ 

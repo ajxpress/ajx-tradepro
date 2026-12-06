@@ -64,6 +64,10 @@ class Return(Base, TenantMixin):
         Enum(PaymentMethod, name="payment_method_enum", create_type=False),
         nullable=True,
     )
+    refund_method_detail: Mapped[Optional[str]] = mapped_column(
+        String(200),
+        nullable=True,
+    )
     refund_amount: Mapped[Decimal] = mapped_column(
         Numeric(18, 2), nullable=False, default=Decimal("0")
     )

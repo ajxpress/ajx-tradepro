@@ -1,10 +1,15 @@
+
 from datetime import date as date_type
 from decimal import Decimal
 from typing import List, Optional
 from uuid import UUID
+
 from pydantic import BaseModel, Field
 
 
+# ---------------------------------------------------------------------------
+# Sales Reports
+# ---------------------------------------------------------------------------
 
 class SalesSummary(BaseModel):
     from_date: str
@@ -44,6 +49,10 @@ class ProfitPerTierRow(BaseModel):
     margin_pct: Decimal
 
 
+# ---------------------------------------------------------------------------
+# Inventory Reports
+# ---------------------------------------------------------------------------
+
 class LowStockRow(BaseModel):
     product_id: UUID
     product_name: str
@@ -62,6 +71,10 @@ class StockAgingRow(BaseModel):
     days_since_last_sale: Optional[int] = None
 
 
+# ---------------------------------------------------------------------------
+# Returns and Wastage Reports
+# ---------------------------------------------------------------------------
+
 class ReturnsRateRow(BaseModel):
     from_date: str
     to_date: str
@@ -76,24 +89,37 @@ class WastageByReasonRow(BaseModel):
     total_loss: Decimal
 
 
+# ---------------------------------------------------------------------------
+# Profit and Loss
+# ---------------------------------------------------------------------------
+
 class ProfitAndLossResponse(BaseModel):
     from_date: str
     to_date: str
+
     revenue: Decimal
     cogs: Decimal
     gross_profit: Decimal
     gross_margin_pct: Decimal
+
     wastage_loss: Decimal
-    # New (Phase A). Optional so older consumers don't break.
+
+    # Return adjustments.
+    # Defaults preserve compatibility with older consumers.
     returns_revenue_reduction: Decimal = Decimal("0")
     returns_cogs_reduction: Decimal = Decimal("0")
+
     repair_parts_cost: Decimal
     repair_labor_revenue: Decimal
-    operating_expenses: Decimal  # <-- Added to match your report logic
+    operating_expenses: Decimal
     net_expenses: Decimal
     net_profit: Decimal
     net_margin_pct: Decimal
 
+
+# ---------------------------------------------------------------------------
+# Repair Reports
+# ---------------------------------------------------------------------------
 
 class RepairPnLRow(BaseModel):
     repair_number: str
@@ -107,6 +133,10 @@ class RepairPnLRow(BaseModel):
     profit: Decimal
 
 
+# ---------------------------------------------------------------------------
+# Supplier Reports
+# ---------------------------------------------------------------------------
+
 class SupplierPayableRow(BaseModel):
     supplier_id: UUID
     supplier_name: str
@@ -116,8 +146,9 @@ class SupplierPayableRow(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Stage B: Daily Financial Intelligence
+# Daily Financial Intelligence
 # ---------------------------------------------------------------------------
+
 class PaymentMethodSummary(BaseModel):
     method: str
     amount: Decimal
@@ -125,12 +156,8 @@ class PaymentMethodSummary(BaseModel):
 
 
 class DailyFinancialSummary(BaseModel):
-    # Kept for compatibility with existing single-day API consumers.
-    # It is None when the request covers multiple days.
-    #
-    # NOTE: 'date_type' alias is used for the annotation because the field
-    # name 'date' shadows 'datetime.date' during Pydantic class construction,
-    # which caused the annotation to resolve to NoneType.
+    # Compatibility field for existing single-day API consumers.
+    # None when the request covers multiple days.
     date: Optional[date_type] = None
 
     # Date range represented by this report.
@@ -140,19 +167,23 @@ class DailyFinancialSummary(BaseModel):
     total_revenue: Decimal = Decimal("0.00")
     gross_profit: Decimal = Decimal("0.00")
 
-    # Tender breakdown
+    # Tender breakdown.
     cash_collected: Decimal = Decimal("0.00")
     mpesa_collected: Decimal = Decimal("0.00")
     card_collected: Decimal = Decimal("0.00")
     bank_collected: Decimal = Decimal("0.00")
     credit_issued: Decimal = Decimal("0.00")
 
-    # Adjustments
+    # Adjustments.
     total_discounts: Decimal = Decimal("0.00")
     total_returns: Decimal = Decimal("0.00")
     total_expenses: Decimal = Decimal("0.00")
 
-    # Cash reconciliation
+    # Cash reconciliation.
+    # Single-day reports include opening float.
+    # Multi-day reports represent net cash movement.
     expected_cash_in_drawer: Decimal = Decimal("0.00")
 
-    payment_methods: List[PaymentMethodSummary] = Field(default_factory=list)
+    payment_methods: List[PaymentMethodSummary] = Field(
+        default_factory=list
+    )

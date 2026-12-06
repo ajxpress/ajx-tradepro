@@ -34,6 +34,7 @@ from app.models.purchase import Purchase
 from app.models.expense import Expense
 from app.models.payment import Payment
 from app.models.daily_session import DailySession
+from app.models.session_payment_channel import SessionPaymentChannel
 from app.schemas.reports import (
     DailyFinancialSummary,
     LowStockRow,
@@ -85,8 +86,22 @@ def _resolve_branch_scope(
     user: User,
     requested_branch_id: Optional[UUID],
 ) -> Optional[UUID]:
+    """Owners may request an organization-wide report; other roles are branch-bound."""
     if user.role == Role.OWNER:
         return requested_branch_id
+
+    if user.branch_id is None:
+        raise HTTPException(
+            status_code=403,
+            detail="Your account must be assigned to a branch to view reports.",
+        )
+
+    if requested_branch_id is not None and requested_branch_id != user.branch_id:
+        raise HTTPException(
+            status_code=403,
+            detail="You do not have access to the requested branch.",
+        )
+
     return user.branch_id
 
 
@@ -101,8 +116,13 @@ def _branch_timestamp_condition(
 ):
     """
     Return a branch-aware timestamp condition, one window per branch's
-    configured timezone.
+    configured timezone. A date range is inclusive at the business-date level.
     """
+    if from_date > to_date:
+        raise HTTPException(
+            status_code=422,
+            detail="from_date cannot be later than to_date.",
+        )
     branch_query = select(
         Branch.id,
         Branch.name,
@@ -536,7 +556,7 @@ def stock_aging(
     *,
     db: Session = Depends(deps.get_db),
     current_user: User = Depends(deps.get_current_user),
-    min_days: int = 60,
+    min_days: int = Query(60, ge=0),
     branch_id: Optional[UUID] = None,
 ) -> List[StockAgingRow]:
     """
@@ -549,33 +569,25 @@ def stock_aging(
 
     live_stock = _live_stock_subq(current_user.organization_id)
 
+    # Last-sale timestamps must be branch-specific. The same product can sell
+    # at different times in different branches, even when the product record is
+    # shared by the organization.
     last_sale_subq = (
         select(
-            InventoryMovement.product_id,
+            InventoryMovement.branch_id.label("branch_id"),
+            InventoryMovement.product_id.label("product_id"),
             func.max(InventoryMovement.created_at).label("last_sold_at"),
         )
         .where(
             InventoryMovement.organization_id == current_user.organization_id,
             InventoryMovement.movement_type == MovementType.SALE,
         )
-        .group_by(InventoryMovement.product_id)
+        .group_by(
+            InventoryMovement.branch_id,
+            InventoryMovement.product_id,
+        )
         .subquery()
     )
-
-    if target_branch_id is not None:
-        last_sale_subq = (
-            select(
-                InventoryMovement.product_id,
-                func.max(InventoryMovement.created_at).label("last_sold_at"),
-            )
-            .where(
-                InventoryMovement.organization_id == current_user.organization_id,
-                InventoryMovement.movement_type == MovementType.SALE,
-                InventoryMovement.branch_id == target_branch_id,
-            )
-            .group_by(InventoryMovement.product_id)
-            .subquery()
-        )
 
     product_filters = [
         Product.organization_id == current_user.organization_id,
@@ -602,7 +614,10 @@ def stock_aging(
         )
         .outerjoin(
             last_sale_subq,
-            last_sale_subq.c.product_id == Product.id,
+            and_(
+                last_sale_subq.c.product_id == Product.id,
+                last_sale_subq.c.branch_id == Product.branch_id,
+            ),
         )
         .where(
             and_(
@@ -1096,6 +1111,7 @@ def supplier_payables(
 
     purchase_filters = [
         Purchase.supplier_id == Supplier.id,
+        Purchase.organization_id == current_user.organization_id,
         Purchase.status == PurchaseStatus.RECEIVED,
     ]
 
@@ -1169,8 +1185,10 @@ def daily_financial_summary(
         - expected_cash_in_drawer includes signed cash adjustments and
           cash-paid expenses (only those with payment_method = 'cash').
         - CashierTransfer nets to zero at branch level, so it is excluded.
-        - Shift opening float is not summed across shifts (would double
-          count carried-over cash).
+        - For a single business day, expected drawer cash includes the
+          opening cash float from that day's session(s). For a date range,
+          expected_cash_in_drawer remains net cash movement over the period;
+          drawer balances are not summed across different days.
     """
     _check_reports_access(current_user)
 
@@ -1437,13 +1455,53 @@ def daily_financial_summary(
         or 0
     )
 
-    # expected_cash_in_drawer semantics (Choice A):
-    # For a single day this is the drawer balance at end of day.
-    # For a date range it is net cash into the till over the period.
-    # CashierTransfer is zero-sum at branch level -> excluded.
-    # Shift opening float is NOT summed (would double-count carried float).
+    # Opening float is meaningful for one business day. For an aggregate
+    # date range, sum only the movements: adding opening balances from several
+    # days would double-count cash carried forward between sessions.
+    opening_cash = Decimal("0.00")
+    if from_date == to_date:
+        opening_session_rows = db.execute(
+            select(
+                DailySession.id,
+                DailySession.opening_cash,
+                func.coalesce(
+                    func.sum(SessionPaymentChannel.opening_balance), 0
+                ).label("channel_opening_cash"),
+                func.count(SessionPaymentChannel.id).label("cash_channel_count"),
+            )
+            .outerjoin(
+                SessionPaymentChannel,
+                and_(
+                    SessionPaymentChannel.session_id == DailySession.id,
+                    SessionPaymentChannel.method == PaymentMethod.CASH.value,
+                ),
+            )
+            .where(
+                DailySession.organization_id == organization_id,
+                DailySession.session_date == from_date,
+                *(
+                    [DailySession.branch_id == target_branch_id]
+                    if target_branch_id is not None
+                    else []
+                ),
+            )
+            .group_by(DailySession.id, DailySession.opening_cash)
+        ).all()
+
+        for session_row in opening_session_rows:
+            if session_row.cash_channel_count:
+                opening_cash += Decimal(session_row.channel_opening_cash or 0)
+            else:
+                # Compatibility for older sessions created before channel
+                # rows were populated: opening_cash mirrors the cash channel.
+                opening_cash += Decimal(session_row.opening_cash or 0)
+
+    # CashierTransfer is zero-sum at branch level and is excluded.
+    # Single-day result = opening float + net cash movement.
+    # Multi-day result = net cash movement across the selected period.
     expected_cash = (
-        cash_collected
+        opening_cash
+        + cash_collected
         - cash_refunds
         + cash_adjustments_net
         - cash_expenses
@@ -1518,6 +1576,9 @@ def cashier_performance(
             )
 
         session_branch_id = session.branch_id
+        # A session belongs to exactly one branch, including when an owner is
+        # viewing organization-wide reports.
+        filters.append(Order.branch_id == session_branch_id)
         tz_name = _single_branch_timezone(
             db, organization_id, session_branch_id
         ) or "Africa/Nairobi"
@@ -1540,31 +1601,45 @@ def cashier_performance(
             filters.append(Order.branch_id.in_(effective_branches))
 
     else:
-        if effective_branches is not None and len(effective_branches) == 1:
-            tz_name = _single_branch_timezone(
-                db, organization_id, effective_branches[0]
-            ) or "Africa/Nairobi"
-        else:
-            tz_name = "UTC"
-
-        try:
-            branch_tz = ZoneInfo(tz_name)
-        except ZoneInfoNotFoundError:
-            branch_tz = ZoneInfo("Africa/Nairobi")
-
-        today_local = datetime.now(branch_tz).date()
-        start_local = datetime.combine(
-            today_local, time.min, tzinfo=branch_tz
-        )
-        end_local = start_local + timedelta(days=1)
-        start_utc = start_local.astimezone(timezone.utc)
-        end_utc = end_local.astimezone(timezone.utc)
-
-        filters.append(Order.payment_confirmed_at >= start_utc)
-        filters.append(Order.payment_confirmed_at < end_utc)
-
+        # Each branch's "today" is determined in that branch's own timezone.
+        # This matters for owners viewing multiple branches across timezones.
+        branch_query = select(
+            Branch.id,
+            Branch.name,
+            Branch.timezone,
+        ).where(Branch.organization_id == organization_id)
         if effective_branches is not None:
-            filters.append(Order.branch_id.in_(effective_branches))
+            branch_query = branch_query.where(Branch.id.in_(effective_branches))
+
+        branch_rows = db.execute(branch_query).all()
+        local_day_conditions = []
+        for branch in branch_rows:
+            try:
+                branch_tz = ZoneInfo(branch.timezone or "Africa/Nairobi")
+            except ZoneInfoNotFoundError:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Branch '{branch.name}' has an invalid timezone "
+                        f"('{branch.timezone}'). Correct the branch timezone "
+                        "before generating this report."
+                    ),
+                )
+
+            today_local = datetime.now(branch_tz).date()
+            start_local = datetime.combine(today_local, time.min, tzinfo=branch_tz)
+            end_local = datetime.combine(
+                today_local + timedelta(days=1), time.min, tzinfo=branch_tz
+            )
+            local_day_conditions.append(
+                and_(
+                    Order.branch_id == branch.id,
+                    Order.payment_confirmed_at >= start_local.astimezone(timezone.utc),
+                    Order.payment_confirmed_at < end_local.astimezone(timezone.utc),
+                )
+            )
+
+        filters.append(or_(*local_day_conditions) if local_day_conditions else false())
 
     stmt = (
         select(
@@ -1577,7 +1652,12 @@ def cashier_performance(
             ).label("revenue"),
         )
         .join(User, User.id == Order.cashier_id)
-        .where(and_(*filters))
+        .where(
+            and_(
+                *filters,
+                User.organization_id == organization_id,
+            )
+        )
         .group_by(Order.cashier_id, User.full_name)
         .order_by(
             func.coalesce(
@@ -1613,10 +1693,7 @@ def financial_trend(
     branch_id: Optional[UUID] = None,
 ):
     _check_reports_access(current_user)
-    target_branch_id = _resolve_branch_scope(
-        current_user,
-        branch_id,
-    )
+    target_branch_id = _resolve_branch_scope(current_user, branch_id)
 
     if from_date > to_date:
         raise HTTPException(
@@ -1625,7 +1702,6 @@ def financial_trend(
         )
 
     span_days = (to_date - from_date).days
-
     if span_days <= 31:
         group_unit = "day"
     elif span_days <= 120:
@@ -1633,49 +1709,26 @@ def financial_trend(
     else:
         group_unit = "month"
 
-    tz_name = _single_branch_timezone(
-        db, current_user.organization_id, target_branch_id
+    # Compute each order's bucket in its own branch timezone. This supports
+    # owners aggregating branches with different timezone settings without
+    # reverting the whole organization to UTC boundaries.
+    date_filter = _branch_timestamp_condition(
+        db=db,
+        organization_id=current_user.organization_id,
+        target_branch_id=target_branch_id,
+        branch_column=Order.branch_id,
+        timestamp_column=Order.payment_confirmed_at,
+        from_date=from_date,
+        to_date=to_date,
     )
-
-    if tz_name is not None:
-        try:
-            branch_tz = ZoneInfo(tz_name)
-        except ZoneInfoNotFoundError:
-            branch_tz = ZoneInfo("Africa/Nairobi")
-        start_utc = datetime.combine(
-            from_date, time.min, tzinfo=branch_tz
-        ).astimezone(timezone.utc)
-        end_utc = datetime.combine(
-            to_date + timedelta(days=1), time.min, tzinfo=branch_tz
-        ).astimezone(timezone.utc)
-
-        bucket_expr = func.date_trunc(
-            group_unit,
-            func.timezone(tz_name, Order.payment_confirmed_at),
-        )
-    else:
-        start_utc = datetime.combine(
-            from_date, time.min, tzinfo=timezone.utc
-        )
-        end_utc = datetime.combine(
-            to_date + timedelta(days=1), time.min, tzinfo=timezone.utc
-        )
-        bucket_expr = func.date_trunc(
-            group_unit, Order.payment_confirmed_at
-        )
-
-    filters = [
-        Order.organization_id == current_user.organization_id,
-        Order.status.in_([
-            OrderStatus.PAID,
-            OrderStatus.PARTIALLY_PAID,
-        ]),
-        Order.payment_confirmed_at >= start_utc,
-        Order.payment_confirmed_at < end_utc,
-    ]
-
-    if target_branch_id is not None:
-        filters.append(Order.branch_id == target_branch_id)
+    local_timezone = func.coalesce(
+        func.nullif(func.trim(Branch.timezone), ""),
+        "Africa/Nairobi",
+    )
+    bucket_expr = func.date_trunc(
+        group_unit,
+        func.timezone(local_timezone, Order.payment_confirmed_at),
+    )
 
     stmt = (
         select(
@@ -1684,19 +1737,26 @@ def financial_trend(
                 func.sum(Order.subtotal - Order.discount_total),
                 0,
             ).label("revenue"),
-            func.coalesce(
-                func.sum(Order.gross_profit),
-                0,
-            ).label("profit"),
+            func.coalesce(func.sum(Order.gross_profit), 0).label("profit"),
             func.count(Order.id).label("orders"),
         )
-        .where(and_(*filters))
+        .join(
+            Branch,
+            and_(
+                Branch.id == Order.branch_id,
+                Branch.organization_id == current_user.organization_id,
+            ),
+        )
+        .where(
+            Order.organization_id == current_user.organization_id,
+            Order.status.in_([OrderStatus.PAID, OrderStatus.PARTIALLY_PAID]),
+            date_filter,
+        )
         .group_by(bucket_expr)
         .order_by(bucket_expr)
     )
 
     rows = db.execute(stmt).all()
-
     return [
         {
             "date": (
@@ -1778,7 +1838,13 @@ def sales_breakdown(
             ProductCategory,
             ProductCategory.id == Product.category_id,
         )
-        .where(and_(*base_order_filters))
+        .where(
+            and_(
+                *base_order_filters,
+                SaleItem.organization_id == current_user.organization_id,
+                Product.organization_id == current_user.organization_id,
+            )
+        )
         .group_by(ProductCategory.name)
     )
 
@@ -1847,6 +1913,7 @@ def sales_breakdown(
 
     cashier_stmt = (
         select(
+            User.id.label("cashier_id"),
             User.full_name.label("cashier_name"),
             func.coalesce(
                 func.sum(Order.subtotal - Order.discount_total),
@@ -1855,8 +1922,13 @@ def sales_breakdown(
             func.count(Order.id).label("orders_count"),
         )
         .join(User, User.id == Order.cashier_id)
-        .where(and_(*base_order_filters))
-        .group_by(User.full_name)
+        .where(
+            and_(
+                *base_order_filters,
+                User.organization_id == current_user.organization_id,
+            )
+        )
+        .group_by(User.id, User.full_name)
         .order_by(
             func.coalesce(
                 func.sum(Order.subtotal - Order.discount_total),
@@ -1869,6 +1941,7 @@ def sales_breakdown(
 
     cashiers = [
         {
+            "user_id": str(row.cashier_id),
             "cashier": row.cashier_name or "Unknown",
             "revenue": float(row.revenue or 0),
             "orders": row.orders_count,
