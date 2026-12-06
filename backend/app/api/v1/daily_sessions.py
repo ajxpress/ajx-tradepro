@@ -1,4 +1,3 @@
-
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Optional
@@ -216,7 +215,7 @@ def _get_session_channels(db: Session, session_id: UUID):
 def open_session(
     payload: OpenSessionRequest,
     db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.get_current_active_user),
+    current_user: User = Depends(deps.get_current_user),
 ):
     _require_role(current_user, _ALLOWED_OPEN)
 
@@ -398,7 +397,7 @@ def open_session(
 def get_current_session(
     branch_id: Optional[UUID] = None,
     db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.get_current_active_user),
+    current_user: User = Depends(deps.get_current_user),
 ):
     _require_role(current_user, _ALLOWED_VIEW)
 
@@ -456,7 +455,7 @@ def get_current_session(
 def get_live_session_summary(
     session_id: UUID,
     db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.get_current_active_user),
+    current_user: User = Depends(deps.get_current_user),
 ):
     _require_role(current_user, _ALLOWED_VIEW)
 
@@ -505,7 +504,7 @@ def close_session(
     session_id: UUID,
     payload: CloseSessionRequest,
     db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.get_current_active_user),
+    current_user: User = Depends(deps.get_current_user),
 ):
     _require_role(current_user, _ALLOWED_CLOSE)
 
@@ -661,7 +660,7 @@ def close_session(
 def resume_session(
     session_id: UUID,
     db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.get_current_active_user),
+    current_user: User = Depends(deps.get_current_user),
 ):
     _require_role(current_user, _ALLOWED_RESUME)
 
@@ -789,7 +788,7 @@ def resume_session(
 def list_sessions(
     branch_id: Optional[UUID] = None,
     db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.get_current_active_user),
+    current_user: User = Depends(deps.get_current_user),
 ):
     _require_role(current_user, _ALLOWED_VIEW)
 
@@ -850,7 +849,7 @@ def list_sessions(
 def get_session(
     session_id: UUID,
     db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.get_current_active_user),
+    current_user: User = Depends(deps.get_current_user),
 ):
     _require_role(current_user, _ALLOWED_VIEW)
 
