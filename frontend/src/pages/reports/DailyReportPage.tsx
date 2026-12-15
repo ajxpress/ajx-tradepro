@@ -1,26 +1,37 @@
+
 import { api, extractErrorMessage } from "@/lib/api";
 import { useAuthStore } from "@/lib/auth";
 import { format } from "date-fns";
 import {
+    Activity,
     AlertTriangle,
     ArrowLeftRight,
+    Banknote,
+    Building2,
+    CalendarDays,
     CheckCircle2,
+    Clock3,
+    CreditCard,
     Loader2,
     Lock,
     LogOut,
     PlusCircle,
     RefreshCw,
+    RotateCcw,
     ShieldCheck,
+    Smartphone,
     TrendingUp,
     Users,
-    Wallet
+    Wallet,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+
 import ApproveShiftModal from "../../components/ApproveShiftModal";
 import CashAdjustmentModal from "../../components/CashAdjustmentModal";
 import CashTransferModal from "../../components/CashTransferModal";
 import CloseShiftModal from "../../components/CloseShiftModal";
 import ReconcileShiftModal from "../../components/ReconcileShiftModal";
+
 import { useBranchMpesaChannels } from "../../lib/branchPaymentChannels";
 import type { AdjustmentType } from "../../lib/cashAdjustments";
 import { confirmTransfer, type CashTransfer } from "../../lib/cashTransfers";
@@ -29,11 +40,12 @@ import {
     listActiveShifts,
     type CashierShift,
 } from "../../lib/cashierShifts";
+
 import "./DailyReportPage.css";
 
-// ==========================================
+// ======================================================
 // TYPES
-// ==========================================
+// ======================================================
 
 type DailySession = {
     id: string;
@@ -58,6 +70,7 @@ type ChannelSummary = {
     total_received: string;
     total_refunds: string;
     total_expenses: string;
+    total_change_given?: string;
     expected_balance: string;
     actual_balance: string | null;
     variance: string | null;
@@ -85,8 +98,56 @@ type DailySummary = {
     expected_cash_in_drawer: string;
 };
 
+type ClosingShiftState = {
+    shift: CashierShift;
+    expected: string;
+    mode: "self" | "force";
+};
+
+type DisplayChannel = {
+    method: string;
+    detail: string | null;
+    display_name: string;
+    id: string;
+};
+
+// ======================================================
+// HELPERS
+// ======================================================
+
+const money = (value: unknown, decimals = 2): string => {
+    const amount = Number(value ?? 0);
+
+    return (Number.isFinite(amount) ? amount : 0).toLocaleString(
+        "en-KE",
+        {
+            minimumFractionDigits: decimals,
+            maximumFractionDigits: decimals,
+        }
+    );
+};
+
+const currency = (value: unknown, decimals = 2): string =>
+    `KES ${money(value, decimals)}`;
+
+const safeDate = (value?: string | null): Date | null => {
+    if (!value) return null;
+
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
+
+const formatDateTime = (
+    value?: string | null,
+    pattern = "MMM d, yyyy • hh:mm a"
+): string => {
+    const date = safeDate(value);
+    return date ? format(date, pattern) : "—";
+};
+
 const getShiftCashierName = (shift: CashierShift): string => {
     const data = shift as any;
+
     const candidates = [
         data.cashier_name,
         data.staff_name,
@@ -99,160 +160,281 @@ const getShiftCashierName = (shift: CashierShift): string => {
         data.user?.full_name,
         data.user?.name,
     ];
-    const name = candidates.find((value) => typeof value === "string" && value.trim());
+
+    const name = candidates.find(
+        (value) => typeof value === "string" && value.trim()
+    );
+
     return name ? String(name).trim() : "Cashier";
 };
 
-// ==========================================
+const channelTitle = (channel: {
+    method: string;
+    detail?: string | null;
+}) => {
+    const method = channel.method.replace(/_/g, " ");
+    return channel.detail ? `${method} • ${channel.detail}` : method;
+};
+
+const getVarianceClass = (value: unknown) => {
+    const variance = Number(value ?? 0);
+
+    if (variance === 0) return "variance-neutral";
+    return variance > 0 ? "variance-positive" : "variance-negative";
+};
+
+// ======================================================
 // COMPONENT
-// ==========================================
+// ======================================================
 
 export default function DailyReportPage() {
     const { user } = useAuthStore();
 
-    // Session data
+    // --------------------------------------------------
+    // SESSION AND FINANCIAL DATA
+    // --------------------------------------------------
+
     const [sessions, setSessions] = useState<DailySession[]>([]);
     const [activeSession, setActiveSession] = useState<DailySession | null>(null);
-    const [todayClosedSession, setTodayClosedSession] = useState<DailySession | null>(null);
-    const [liveSummary, setLiveSummary] = useState<LiveSessionSummary | null>(null);
+    const [todayClosedSession, setTodayClosedSession] =
+        useState<DailySession | null>(null);
+
+    const [liveSummary, setLiveSummary] =
+        useState<LiveSessionSummary | null>(null);
+
     const [summary, setSummary] = useState<DailySummary | null>(null);
 
-    // Loading
+    // --------------------------------------------------
+    // LOADING AND FEEDBACK
+    // --------------------------------------------------
+
     const [isLoading, setIsLoading] = useState(true);
     const [isRefreshing, setIsRefreshing] = useState(false);
     const [refreshNonce, setRefreshNonce] = useState(0);
+    const [isSubmitting, setIsSubmitting] = useState(false);
 
-    // Shifts
+    const [error, setError] = useState<string | null>(null);
+    const [summaryError, setSummaryError] = useState<string | null>(null);
+    const [shiftWarning, setShiftWarning] = useState<string | null>(null);
+
+    // --------------------------------------------------
+    // CASHIER SHIFTS AND TRANSFERS
+    // --------------------------------------------------
+
     const [activeShifts, setActiveShifts] = useState<CashierShift[]>([]);
-    const [unreconciledShifts, setUnreconciledShifts] = useState<CashierShift[]>([]);
-    const [pendingApprovalShifts, setPendingApprovalShifts] = useState<CashierShift[]>([]);
-    const [pendingTransfers, setPendingTransfers] = useState<CashTransfer[]>([]);
+    const [unreconciledShifts, setUnreconciledShifts] =
+        useState<CashierShift[]>([]);
+    const [pendingApprovalShifts, setPendingApprovalShifts] =
+        useState<CashierShift[]>([]);
+    const [pendingTransfers, setPendingTransfers] =
+        useState<CashTransfer[]>([]);
 
-    // Modals
-    const [closingShift, setClosingShift] = useState<{
-        shift: CashierShift;
-        expected: string;
-        mode: "self" | "force";
-    } | null>(null);
-    const [reconcilingShift, setReconcilingShift] = useState<CashierShift | null>(null);
-    const [approvingShift, setApprovingShift] = useState<CashierShift | null>(null);
+    // --------------------------------------------------
+    // MODALS
+    // --------------------------------------------------
+
+    const [closingShift, setClosingShift] =
+        useState<ClosingShiftState | null>(null);
+
+    const [reconcilingShift, setReconcilingShift] =
+        useState<CashierShift | null>(null);
+
+    const [approvingShift, setApprovingShift] =
+        useState<CashierShift | null>(null);
+
     const [transferModalOpen, setTransferModalOpen] = useState(false);
-    const [adjustingShift, setAdjustingShift] = useState<CashierShift | null>(null);
 
-    // Branch channel config
-    const { channels: allBranchChannels } = useBranchMpesaChannels(user?.branch_id);
-    const activeChannels = allBranchChannels.filter((c) => c.enabled);
-    const displayChannels = [
-        { method: "CASH", detail: null, display_name: "Cash", id: "cash" },
-        ...activeChannels.map((c) => ({
-            method: c.method,
-            detail: c.detail,
-            display_name: c.display_name,
-            id: c.id,
+    const [adjustingShift, setAdjustingShift] =
+        useState<CashierShift | null>(null);
+
+    // --------------------------------------------------
+    // BRANCH PAYMENT CHANNELS
+    // --------------------------------------------------
+
+    const { channels: allBranchChannels } =
+        useBranchMpesaChannels(user?.branch_id);
+
+    const activeChannels = allBranchChannels.filter((channel) => channel.enabled);
+
+    const displayChannels: DisplayChannel[] = [
+        {
+            method: "CASH",
+            detail: null,
+            display_name: "Cash",
+            id: "cash",
+        },
+        ...activeChannels.map((channel) => ({
+            method: channel.method,
+            detail: channel.detail,
+            display_name: channel.display_name,
+            id: channel.id,
         })),
     ];
 
-    // Session open/close form
-    const [openingBalances, setOpeningBalances] = useState<Record<string, string>>({});
-    const [actualBalances, setActualBalances] = useState<Record<string, string>>({});
+    // --------------------------------------------------
+    // SESSION FORMS
+    // --------------------------------------------------
+
+    const [openingBalances, setOpeningBalances] =
+        useState<Record<string, string>>({});
+
+    const [actualBalances, setActualBalances] =
+        useState<Record<string, string>>({});
+
     const [notes, setNotes] = useState("");
-    const [isSubmitting, setIsSubmitting] = useState(false);
-    const [error, setError] = useState<string | null>(null);
 
     const today = format(new Date(), "yyyy-MM-dd");
 
-    // ==========================================
-    // DATA FETCHING
-    // ==========================================
+    // ==================================================
+    // FETCH DATA
+    // ==================================================
 
     const fetchData = useCallback(
         async (showLoader = true) => {
-            if (showLoader) setIsLoading(true);
-            else setIsRefreshing(true);
+            if (showLoader) {
+                setIsLoading(true);
+            } else {
+                setIsRefreshing(true);
+            }
+
+            setError(null);
+            setShiftWarning(null);
 
             try {
-                // 1. Sessions
+                // 1. Daily sessions
                 const sessionsRes = await api.get("/daily-sessions");
-                setSessions(sessionsRes.data);
-                const openSession = sessionsRes.data.find(
-                    (s: DailySession) => s.status === "OPEN" && s.session_date === today
-                );
-                setActiveSession(openSession || null);
 
-                const closedToday = sessionsRes.data.find(
-                    (s: DailySession) =>
-                        s.session_date === today &&
-                        s.status === "CLOSED" &&
-                        s.close_type !== "AUTO"
-                );
-                setTodayClosedSession(openSession ? null : closedToday || null);
+                const sessionRows: DailySession[] = Array.isArray(
+                    sessionsRes.data
+                )
+                    ? sessionsRes.data
+                    : [];
 
-                // 2. Live summary
+                setSessions(sessionRows);
+
+                const openSession =
+                    sessionRows.find(
+                        (session) =>
+                            session.status === "OPEN" &&
+                            session.session_date === today
+                    ) || null;
+
+                setActiveSession(openSession);
+
+                const closedToday =
+                    sessionRows.find(
+                        (session) =>
+                            session.session_date === today &&
+                            session.status === "CLOSED" &&
+                            session.close_type !== "AUTO"
+                    ) || null;
+
+                setTodayClosedSession(openSession ? null : closedToday);
+
+                // 2. Live session summary
                 if (openSession) {
-                    const liveRes = await api.get(`/daily-sessions/${openSession.id}/live-summary`);
-                    setLiveSummary(liveRes.data);
+                    try {
+                        const liveRes = await api.get(
+                            `/daily-sessions/${openSession.id}/live-summary`
+                        );
+
+                        setLiveSummary(liveRes.data);
+                    } catch (liveError) {
+                        console.error(
+                            "Could not load live session summary:",
+                            liveError
+                        );
+
+                        setLiveSummary(null);
+                    }
                 } else {
                     setLiveSummary(null);
                 }
 
-                // 3. Shifts & Transfers
+                // 3. Cashier shifts and transfers
                 if (user?.branch_id) {
-                    const [activeRes, unreconciledRes, pendingRes, transfersRes] =
-                        await Promise.allSettled([
-                            openSession
-                                ? listActiveShifts(user.branch_id)
-                                : Promise.resolve([] as CashierShift[]),
-                            api.get(
-                                `/cashier-shifts/list?branch_id=${user.branch_id}&status=CLOSED_AUTO_UNRECONCILED`
-                            ),
-                            api.get(
-                                `/cashier-shifts/list?branch_id=${user.branch_id}&status=PENDING_APPROVAL`
-                            ),
-                            api.get(
-                                `/cashier-transfers?branch_id=${user.branch_id}&status=PENDING`
-                            ),
-                        ]);
+                    const results = await Promise.allSettled([
+                        openSession
+                            ? listActiveShifts(user.branch_id)
+                            : Promise.resolve([] as CashierShift[]),
 
-                    // Active: enrich with expected_cash in parallel
-                    if (activeRes.status === "fulfilled") {
-                        const shifts = activeRes.value;
+                        api.get(
+                            `/cashier-shifts/list?branch_id=${user.branch_id}&status=CLOSED_AUTO_UNRECONCILED`
+                        ),
+
+                        api.get(
+                            `/cashier-shifts/list?branch_id=${user.branch_id}&status=PENDING_APPROVAL`
+                        ),
+
+                        api.get(
+                            `/cashier-transfers?branch_id=${user.branch_id}&status=PENDING`
+                        ),
+                    ]);
+
+                    const [
+                        activeResult,
+                        unreconciledResult,
+                        approvalResult,
+                        transferResult,
+                    ] = results;
+
+                    const warnings: string[] = [];
+
+                    // Active shifts
+                    if (activeResult.status === "fulfilled") {
                         const enriched = await Promise.all(
-                            shifts.map(async (s) => {
+                            activeResult.value.map(async (shift) => {
                                 try {
-                                    const detail = await getShiftDetail(s.id);
-                                    return { ...s, expected_cash: detail.expected_cash };
+                                    const detail = await getShiftDetail(shift.id);
+
+                                    return {
+                                        ...shift,
+                                        expected_cash: detail.expected_cash,
+                                    };
                                 } catch {
-                                    return s;
+                                    return shift;
                                 }
                             })
                         );
+
                         setActiveShifts(enriched);
                     } else {
                         setActiveShifts([]);
+                        warnings.push("Active cashier shifts could not be loaded.");
                     }
 
-                    // Unreconciled
-                    if (unreconciledRes.status === "fulfilled") {
-                        setUnreconciledShifts(unreconciledRes.value.data);
+                    // Auto-closed shifts awaiting reconciliation
+                    if (unreconciledResult.status === "fulfilled") {
+                        setUnreconciledShifts(
+                            unreconciledResult.value.data || []
+                        );
                     } else {
                         setUnreconciledShifts([]);
-                        console.warn("Failed to load unreconciled shifts:", unreconciledRes.reason);
+                        warnings.push("Unreconciled shifts could not be loaded.");
                     }
 
-                    // Pending approval
-                    if (pendingRes.status === "fulfilled") {
-                        setPendingApprovalShifts(pendingRes.value.data);
+                    // Pending approvals
+                    if (approvalResult.status === "fulfilled") {
+                        setPendingApprovalShifts(
+                            approvalResult.value.data || []
+                        );
                     } else {
                         setPendingApprovalShifts([]);
-                        console.warn("Failed to load pending-approval shifts:", pendingRes.reason);
+                        warnings.push("Pending approvals could not be loaded.");
                     }
 
                     // Pending transfers
-                    if (transfersRes.status === "fulfilled") {
-                        setPendingTransfers(transfersRes.value.data);
+                    if (transferResult.status === "fulfilled") {
+                        setPendingTransfers(
+                            transferResult.value.data || []
+                        );
                     } else {
                         setPendingTransfers([]);
-                        console.warn("Failed to load pending transfers:", transfersRes.reason);
+                        warnings.push("Pending transfers could not be loaded.");
+                    }
+
+                    if (warnings.length) {
+                        setShiftWarning(warnings.join(" "));
                     }
                 } else {
                     setActiveShifts([]);
@@ -266,12 +448,24 @@ export default function DailyReportPage() {
                     const summaryRes = await api.get(
                         `/reports/daily-summary?target_date=${today}`
                     );
+
                     setSummary(summaryRes.data);
-                } catch (err) {
-                    console.warn("Could not load daily summary.", err);
+                    setSummaryError(null);
+                } catch (summaryErr) {
+                    console.warn("Could not load daily financial summary.", summaryErr);
+                    setSummaryError(
+                        "The financial summary could not be loaded. Your session and cashier controls are still available."
+                    );
                 }
-            } catch (err) {
-                console.error("Failed to fetch data", err);
+            } catch (fetchError) {
+                console.error("Failed to fetch daily report data:", fetchError);
+
+                setError(
+                    extractErrorMessage(
+                        fetchError,
+                        "Unable to load the daily report. Please refresh and try again."
+                    )
+                );
             } finally {
                 setIsLoading(false);
                 setIsRefreshing(false);
@@ -285,660 +479,1315 @@ export default function DailyReportPage() {
     }, [fetchData, refreshNonce]);
 
     const afterMutation = useCallback(() => {
-        setRefreshNonce((n) => n + 1);
+        setRefreshNonce((value) => value + 1);
     }, []);
 
-    // ==========================================
-    // SESSION OPEN / CLOSE
-    // ==========================================
+    // ==================================================
+    // OPEN DAILY SESSION
+    // ==================================================
 
-    const handleOpen = async (e: React.FormEvent, isZero = false) => {
-        e.preventDefault();
+    const handleOpen = async (
+        event: FormEvent | undefined,
+        useZeroBalances = false
+    ) => {
+        event?.preventDefault();
+
         if (!user?.branch_id) {
-            setError("You must be assigned to a branch.");
+            setError("You must be assigned to a branch before opening a session.");
             return;
         }
+
         setError(null);
         setIsSubmitting(true);
+
         try {
-            if (isZero) {
+            if (useZeroBalances) {
                 await api.post("/daily-sessions/open", {
                     branch_id: user.branch_id,
                     open_with_zero_balances: true,
                 });
             } else {
-                const channelsArray = displayChannels.map((ch) => ({
-                    method: ch.method,
-                    detail: ch.detail,
-                    opening_balance: Number(openingBalances[ch.id] || 0),
+                const channelsArray = displayChannels.map((channel) => ({
+                    method: channel.method,
+                    detail: channel.detail,
+                    opening_balance: Number(
+                        openingBalances[channel.id] || 0
+                    ),
                 }));
+
                 await api.post("/daily-sessions/open", {
                     branch_id: user.branch_id,
                     channels: channelsArray,
                 });
             }
+
             setOpeningBalances({});
-            await fetchData();
-        } catch (err) {
-            setError(extractErrorMessage(err, "Failed to open session"));
+            await fetchData(false);
+        } catch (openError) {
+            setError(
+                extractErrorMessage(openError, "Failed to open the daily session.")
+            );
         } finally {
             setIsSubmitting(false);
         }
     };
 
-    const handleClose = async (e: React.FormEvent) => {
-        e.preventDefault();
+    // ==================================================
+    // CLOSE DAILY SESSION
+    // ==================================================
+
+    const handleClose = async (event: FormEvent) => {
+        event.preventDefault();
+
         if (!activeSession || !liveSummary) return;
+
         setError(null);
         setIsSubmitting(true);
+
         try {
-            const closingChannels = liveSummary.channel_summaries.map((cs) => ({
-                method: cs.method,
-                detail: cs.detail,
-                actual_balance: Number(actualBalances[`${cs.method}-${cs.detail_key}`] || 0),
-            }));
-            await api.post(`/daily-sessions/${activeSession.id}/close`, {
-                closing_channels: closingChannels,
-                notes,
-            });
+            const closingChannels = liveSummary.channel_summaries.map(
+                (channel) => {
+                    const key = `${channel.method}-${channel.detail_key}`;
+
+                    return {
+                        method: channel.method,
+                        detail: channel.detail,
+                        actual_balance: Number(actualBalances[key] || 0),
+                    };
+                }
+            );
+
+            await api.post(
+                `/daily-sessions/${activeSession.id}/close`,
+                {
+                    closing_channels: closingChannels,
+                    notes,
+                }
+            );
+
             setActualBalances({});
             setNotes("");
-            await fetchData();
-        } catch (err) {
-            setError(extractErrorMessage(err, "Failed to close session"));
+
+            await fetchData(false);
+        } catch (closeError) {
+            setError(
+                extractErrorMessage(closeError, "Failed to close the daily session.")
+            );
         } finally {
             setIsSubmitting(false);
         }
     };
+
+    // ==================================================
+    // RESUME SESSION
+    // ==================================================
 
     const handleResume = async () => {
         if (!todayClosedSession) return;
+
         setError(null);
         setIsSubmitting(true);
+
         try {
-            await api.post(`/daily-sessions/${todayClosedSession.id}/resume`);
-            await fetchData();
-        } catch (err) {
-            setError(extractErrorMessage(err, "Failed to resume session"));
+            await api.post(
+                `/daily-sessions/${todayClosedSession.id}/resume`
+            );
+
+            await fetchData(false);
+        } catch (resumeError) {
+            setError(
+                extractErrorMessage(resumeError, "Failed to resume the session.")
+            );
         } finally {
             setIsSubmitting(false);
         }
     };
 
-    const handleBalanceChange = (id: string, value: string) => {
-        setOpeningBalances((prev) => ({ ...prev, [id]: value }));
+    const handleOpeningBalanceChange = (id: string, value: string) => {
+        setOpeningBalances((previous) => ({
+            ...previous,
+            [id]: value,
+        }));
     };
 
-    // ==========================================
-    // RENDER HELPERS
-    // ==========================================
+    const handleActualBalanceChange = (id: string, value: string) => {
+        setActualBalances((previous) => ({
+            ...previous,
+            [id]: value,
+        }));
+    };
+
+    // ==================================================
+    // PERMISSIONS / DISPLAY HELPERS
+    // ==================================================
+
+    const role = String(user?.role || "").toUpperCase();
 
     const isManager =
-        user?.role === "OWNER" ||
-        user?.role === "MANAGER" ||
-        user?.role === "SUPER_ADMIN";
+        role === "OWNER" ||
+        role === "MANAGER" ||
+        role === "SUPER_ADMIN";
 
-    // A cashier can record PETTY_CASH; managers can do all types
     const allowedAdjustmentTypes: AdjustmentType[] = isManager
-        ? ["PETTY_CASH", "BANK_DEPOSIT", "OWNER_DRAW", "CASH_INJECTION", "OTHER"]
+        ? [
+            "PETTY_CASH",
+            "BANK_DEPOSIT",
+            "OWNER_DRAW",
+            "CASH_INJECTION",
+            "OTHER",
+        ]
         : ["PETTY_CASH"];
+
+    const pendingWorkCount =
+        unreconciledShifts.length +
+        pendingApprovalShifts.length +
+        pendingTransfers.length;
+
+    // ==================================================
+    // LOADING STATE
+    // ==================================================
 
     if (isLoading) {
         return (
-            <div style={{ display: "flex", justifyContent: "center", padding: "3rem" }}>
-                <Loader2 className="animate-spin" color="#2563eb" />
+            <div className="daily-report-loading">
+                <div className="daily-report-loading-icon">
+                    <Loader2 size={30} className="daily-spin" />
+                </div>
+                <strong>Preparing your daily report</strong>
+                <span>Loading sessions, cashier activity and financial figures...</span>
             </div>
         );
     }
 
+    // ==================================================
+    // PAGE
+    // ==================================================
+
     return (
         <div className="daily-page-container">
-            {/* HEADER */}
-            <div
-                className="page-header"
-                style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end" }}
-            >
-                <div>
+            {/* PAGE HEADER */}
+            <header className="daily-report-header">
+                <div className="daily-report-heading">
+                    <div className="daily-report-eyebrow">
+                        <Activity size={14} />
+                        BUSINESS CONTROL CENTRE
+                    </div>
+
                     <h1>Daily Financial Intelligence</h1>
-                    <p>Reconcile your payment channels and view the day's financial breakdown.</p>
+
+                    <p>
+                        Monitor today's business performance, payment channels,
+                        cashier activity and daily reconciliation.
+                    </p>
+
+                    <div className="daily-report-date">
+                        <CalendarDays size={15} />
+                        {format(new Date(), "EEEE, MMMM d, yyyy")}
+                    </div>
                 </div>
+
                 <button
+                    type="button"
                     onClick={() => fetchData(false)}
                     disabled={isRefreshing}
-                    className="flex items-center gap-2 px-3 py-2 text-sm bg-white border border-slate-300 rounded shadow-sm hover:bg-slate-50 text-slate-700"
+                    className="daily-refresh-button"
                 >
-                    <RefreshCw size={16} className={isRefreshing ? "animate-spin" : ""} />
-                    {isRefreshing ? "Refreshing..." : "Refresh Dashboard"}
+                    <RefreshCw
+                        size={16}
+                        className={isRefreshing ? "daily-spin" : ""}
+                    />
+                    {isRefreshing ? "Refreshing..." : "Refresh dashboard"}
                 </button>
-            </div>
+            </header>
 
+            {/* MAIN ERROR */}
             {error && (
-                <div className="error-banner">
-                    <AlertTriangle size={16} />
-                    {error}
-                </div>
-            )}
-
-            {/* ============================================
-          UNRECONCILED AUTO-CLOSED SHIFTS
-          ============================================ */}
-            {unreconciledShifts.length > 0 && (
-                <div className="fin-card" style={{ marginBottom: "1.5rem", border: "2px solid #fbbf24" }}>
-                    <div className="flex items-center gap-2 mb-3">
-                        <AlertTriangle size={20} className="text-amber-600" />
-                        <h3 style={{ margin: 0, color: "#b45309", textTransform: "none" }}>
-                            Unreconciled Shifts ({unreconciledShifts.length})
-                        </h3>
+                <div className="daily-alert daily-alert-error">
+                    <AlertTriangle size={19} />
+                    <div>
+                        <strong>Something needs attention</strong>
+                        <p>{error}</p>
                     </div>
-                    <p className="text-sm text-amber-800 mb-4">
-                        These shifts were auto-closed by the midnight scheduler without a physical count. Reconcile them to complete the audit trail.
-                    </p>
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                        {unreconciledShifts.map((s) => (
-                            <div key={s.id} className="p-3 border border-amber-200 rounded-lg bg-amber-50">
-                                <div className="flex justify-between text-xs text-amber-900 mb-2">
-                                    <span>Auto-closed</span>
-                                    <span>{s.closed_at ? format(new Date(s.closed_at), "MMM d, hh:mm a") : "—"}</span>
-                                </div>
-                                <div className="flex justify-between text-sm mb-3">
-                                    <span className="text-slate-700">Expected</span>
-                                    <span className="font-bold text-amber-900">
-                                        KES {Number(s.expected_cash || 0).toLocaleString()}
-                                    </span>
-                                </div>
-                                <button
-                                    onClick={() => setReconcilingShift(s)}
-                                    className="w-full text-xs font-bold text-amber-700 border border-amber-300 rounded py-1.5 hover:bg-amber-100"
-                                >
-                                    Reconcile Now
-                                </button>
-                            </div>
-                        ))}
-                    </div>
-                </div>
-            )}
-
-            {/* ============================================
-          PENDING APPROVALS
-          ============================================ */}
-            {pendingApprovalShifts.length > 0 && (
-                <div className="fin-card" style={{ marginBottom: "1.5rem", border: "2px solid #93c5fd" }}>
-                    <div className="flex items-center gap-2 mb-3">
-                        <ShieldCheck size={20} className="text-blue-600" />
-                        <h3 style={{ margin: 0, color: "#1e40af", textTransform: "none" }}>
-                            Pending Approvals ({pendingApprovalShifts.length})
-                        </h3>
-                    </div>
-                    <p className="text-sm text-blue-800 mb-4">
-                        These shifts closed with a discrepancy. Review and approve or flag for investigation.
-                    </p>
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                        {pendingApprovalShifts.map((s) => {
-                            const variance = Number(s.variance || 0);
-                            return (
-                                <div key={s.id} className="p-3 border border-blue-200 rounded-lg bg-blue-50">
-                                    <div className="flex justify-between text-xs text-blue-900 mb-2">
-                                        <span>Variance</span>
-                                        <span className={variance < 0 ? "text-red-700 font-bold" : "text-blue-700 font-bold"}>
-                                            {variance > 0 ? "+" : ""}KES {variance.toLocaleString()}
-                                        </span>
-                                    </div>
-                                    <div className="flex justify-between text-sm mb-3">
-                                        <span className="text-slate-700">Closed by</span>
-                                        <span className="font-medium text-slate-800">
-                                            {s.closed_at ? format(new Date(s.closed_at), "MMM d, hh:mm a") : "—"}
-                                        </span>
-                                    </div>
-                                    <button
-                                        onClick={() => setApprovingShift(s)}
-                                        className="w-full text-xs font-bold text-blue-700 border border-blue-300 rounded py-1.5 hover:bg-blue-100"
-                                    >
-                                        Review & Approve
-                                    </button>
-                                </div>
-                            );
-                        })}
-                    </div>
-                </div>
-            )}
-
-            {/* RESUME SESSION CARD */}
-            {!activeSession && todayClosedSession && (
-                <div className="fin-card" style={{ marginBottom: "2rem", border: "2px solid #fbbf24" }}>
-                    <h3 style={{ margin: 0, color: "#b45309", textTransform: "none", marginBottom: "1rem" }}>
-                        Session Closed Earlier Today
-                    </h3>
-                    <p style={{ color: "#78350f", marginBottom: "1rem", fontSize: "0.9rem" }}>
-                        Your session was closed at{" "}
-                        {todayClosedSession.closed_at
-                            ? format(new Date(todayClosedSession.closed_at), "hh:mm a")
-                            : "an unknown time"}
-                        . If the business is still operating, you can resume it instead of opening a new one.
-                    </p>
                     <button
-                        onClick={handleResume}
-                        disabled={isSubmitting}
-                        className="btn btn-green"
-                        style={{
-                            padding: "0.6rem 1.2rem",
-                            background: "#16a34a",
-                            color: "white",
-                            borderRadius: "8px",
-                            fontWeight: 600,
-                            border: "none",
-                            cursor: "pointer",
-                        }}
+                        type="button"
+                        onClick={() => fetchData(false)}
+                        className="daily-alert-action"
                     >
-                        {isSubmitting ? "Resuming..." : "Resume Session"}
+                        Retry
                     </button>
                 </div>
             )}
 
-            {/* ============================================
-          ACTIVE SESSION
-          ============================================ */}
-            {activeSession && liveSummary ? (
-                <div className="fin-card" style={{ marginBottom: "2rem", border: "2px solid #bfdbfe" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.5rem" }}>
-                        <h3 style={{ margin: 0, color: "#1e40af", textTransform: "none", display: "flex", alignItems: "center", gap: "8px" }}>
-                            <Lock size={20} /> Session Active for {format(new Date(), "MMMM d, yyyy")}
-                        </h3>
-                        {(activeSession.resumed_count ?? 0) > 0 && (
-                            <span className="text-xs font-bold text-amber-600">
-                                Resumed ×{activeSession.resumed_count}
-                            </span>
-                        )}
-                    </div>
-
-                    {/* LIVE SUMMARY GRID */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mb-6">
-                        {liveSummary.channel_summaries.map((ch) => (
-                            <div key={`${ch.method}-${ch.detail_key}`} className="p-4 border border-slate-200 rounded-lg bg-slate-50">
-                                <div className="flex justify-between items-center mb-3">
-                                    <span className="font-semibold text-slate-800">
-                                        {ch.method} {ch.detail && `(${ch.detail})`}
-                                    </span>
-                                    <span className="text-xs text-slate-500 font-mono">
-                                        Exp: KES {Number(ch.expected_balance).toLocaleString()}
-                                    </span>
-                                </div>
-                                <div className="space-y-1 text-sm text-slate-600">
-                                    <div className="flex justify-between"><span>Opening</span><span>KES {Number(ch.opening_balance).toLocaleString()}</span></div>
-                                    <div className="flex justify-between text-green-700"><span>+ Received</span><span>KES {Number(ch.total_received).toLocaleString()}</span></div>
-                                    <div className="flex justify-between text-red-700"><span>- Refunds</span><span>KES {Number(ch.total_refunds).toLocaleString()}</span></div>
-                                    {Number(ch.total_expenses) > 0 && (
-                                        <div className="flex justify-between text-red-700"><span>- Expenses</span><span>KES {Number(ch.total_expenses).toLocaleString()}</span></div>
-                                    )}
-                                </div>
-                                <div className="mt-3 pt-3 border-t border-slate-300 flex justify-between items-center">
-                                    <span className="font-bold text-slate-800">Expected</span>
-                                    <span className="font-bold text-blue-700 text-lg">KES {Number(ch.expected_balance).toLocaleString()}</span>
-                                </div>
-                            </div>
-                        ))}
-                    </div>
-
-                    {/* PENDING TRANSFERS */}
-                    {pendingTransfers.length > 0 && (
-                        <div className="border-t border-slate-200 pt-6 mb-6">
-                            <div className="flex items-center gap-2 mb-3">
-                                <ArrowLeftRight size={18} className="text-indigo-600" />
-                                <h4 className="font-semibold text-slate-800">
-                                    Pending Cash Transfers ({pendingTransfers.length})
-                                </h4>
-                            </div>
-                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                                {pendingTransfers.map((t) => (
-                                    <div key={t.id} className="p-3 border border-indigo-200 rounded-lg bg-indigo-50 flex flex-col gap-2">
-                                        <div className="flex justify-between items-center text-xs font-bold text-indigo-900">
-                                            <span>Pending Transfer</span>
-                                            <span className="text-sm">KES {Number(t.amount).toLocaleString()}</span>
-                                        </div>
-                                        <div className="text-xs text-indigo-700">
-                                            {t.reason || "No reason provided"}
-                                        </div>
-                                        {(activeShifts.find(s => s.id === t.target_shift_id)?.user_id === user?.id || isManager) ? (
-                                            <button
-                                                onClick={async () => {
-                                                    if (window.confirm(`Confirm receipt of KES ${Number(t.amount).toLocaleString()}?`)) {
-                                                        try {
-                                                            await confirmTransfer(t.id);
-                                                            await fetchData(false);
-                                                        } catch (err) {
-                                                            alert(extractErrorMessage(err, "Failed to confirm transfer"));
-                                                        }
-                                                    }
-                                                }}
-                                                className="w-full mt-1 text-xs font-bold text-white bg-indigo-600 rounded py-1.5 hover:bg-indigo-700"
-                                            >
-                                                Confirm Receipt
-                                            </button>
-                                        ) : (
-                                            <div className="text-[10px] text-indigo-500 italic mt-1 text-center">
-                                                Waiting for target cashier to confirm...
-                                            </div>
-                                        )}
-                                    </div>
-                                ))}
-                            </div>
-                        </div>
-                    )}
-
-                    {/* ACTIVE SHIFTS */}
-                    <div className="border-t border-slate-200 pt-6 mb-6">
-                        <div className="flex items-center justify-between mb-3">
-                            <div className="flex items-center gap-2">
-                                <Users size={18} className="text-blue-600" />
-                                <h4 className="font-semibold text-slate-800">
-                                    Cashiers On Shift {activeShifts.length > 0 && `(${activeShifts.length})`}
-                                </h4>
-                            </div>
-                            {activeShifts.length >= 2 && (
-                                <button
-                                    onClick={() => setTransferModalOpen(true)}
-                                    className="flex items-center gap-1.5 text-xs font-bold text-indigo-700 border border-indigo-300 bg-indigo-50 rounded px-2.5 py-1.5 hover:bg-indigo-100"
-                                >
-                                    <ArrowLeftRight size={14} />
-                                    Transfer Cash
-                                </button>
-                            )}
-                        </div>
-
-                        {activeShifts.length === 0 ? (
-                            <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-4 py-6 text-center text-sm text-slate-500">
-                                No cashiers currently on shift for this branch.
-                            </div>
-                        ) : (
-                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                                {activeShifts.map((s) => (
-                                    <div key={s.id} className="p-3 border border-slate-200 rounded-lg bg-white flex flex-col gap-2">
-                                        <div className="flex items-center justify-between">
-                                            <span className="text-xs font-bold text-slate-700">
-                                                {getShiftCashierName(s)}
-                                            </span>
-                                            <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
-                                        </div>
-                                        <div className="text-sm text-slate-600">
-                                            <div className="flex justify-between">
-                                                <span>Opening</span>
-                                                <span className="font-mono">KES {Number(s.opening_cash).toLocaleString()}</span>
-                                            </div>
-                                            <div className="flex justify-between">
-                                                <span>Expected</span>
-                                                <span className="font-mono font-bold text-blue-700">
-                                                    {s.expected_cash ? `KES ${Number(s.expected_cash).toLocaleString()}` : "—"}
-                                                </span>
-                                            </div>
-                                            <div className="flex justify-between text-xs text-slate-400 mt-1">
-                                                <span>Opened</span>
-                                                <span>{format(new Date(s.opened_at), "hh:mm a")}</span>
-                                            </div>
-                                        </div>
-                                        <div className="flex flex-col gap-1.5">
-                                            <button
-                                                onClick={() =>
-                                                    setAdjustingShift(s)
-                                                }
-                                                className="w-full text-xs font-bold text-blue-700 border border-blue-200 rounded py-1 hover:bg-blue-50 flex items-center justify-center gap-1"
-                                            >
-                                                <PlusCircle size={12} /> Record Adjustment
-                                            </button>
-                                            <button
-                                                onClick={() =>
-                                                    setClosingShift({
-                                                        shift: s,
-                                                        expected: s.expected_cash || "0",
-                                                        mode: "force",
-                                                    })
-                                                }
-                                                className="w-full text-xs font-bold text-red-600 border border-red-200 rounded py-1 hover:bg-red-50 flex items-center justify-center gap-1"
-                                            >
-                                                <LogOut size={12} /> Force Close
-                                            </button>
-                                        </div>
-                                    </div>
-                                ))}
-                            </div>
-                        )}
-                    </div>
-
-                    {/* CLOSE SESSION FORM */}
-                    <form onSubmit={handleClose} className="grid grid-cols-1 md:grid-cols-2 gap-6 border-t border-slate-200 pt-6">
-                        <div className="space-y-4">
-                            <h4 className="font-semibold text-slate-800">Enter Actual Closing Balances</h4>
-                            {liveSummary.channel_summaries.map((ch) => {
-                                const key = `${ch.method}-${ch.detail_key}`;
-                                return (
-                                    <div key={key}>
-                                        <label className="block text-sm font-medium text-slate-700 mb-1">
-                                            {ch.method} {ch.detail && `(${ch.detail})`} Counted
-                                        </label>
-                                        <input
-                                            required
-                                            type="number"
-                                            step="0.01"
-                                            value={actualBalances[key] || ""}
-                                            onChange={(e) => setActualBalances({ ...actualBalances, [key]: e.target.value })}
-                                            placeholder={`Expected: ${ch.expected_balance}`}
-                                            className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500"
-                                        />
-                                    </div>
-                                );
-                            })}
-                            <div>
-                                <label className="block text-sm font-medium text-slate-700 mb-1">Notes (optional)</label>
-                                <input
-                                    type="text"
-                                    value={notes}
-                                    onChange={(e) => setNotes(e.target.value)}
-                                    placeholder="e.g. KES 500 left for change"
-                                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500"
-                                />
-                            </div>
-                        </div>
-                        <div className="flex flex-col justify-end">
-                            <button
-                                type="submit"
-                                disabled={isSubmitting}
-                                className="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
-                            >
-                                {isSubmitting ? <Loader2 size={18} className="animate-spin" /> : <CheckCircle2 size={18} />}
-                                {isSubmitting ? "Processing..." : "Close Session & Reconcile"}
-                            </button>
-                        </div>
-                    </form>
-                </div>
-            ) : !activeSession && !todayClosedSession ? (
-                // OPEN SESSION FORM
-                <div className="fin-card" style={{ marginBottom: "2rem", border: "2px solid #bbf7d0" }}>
-                    <h3 style={{ margin: 0, color: "#166534", textTransform: "none", marginBottom: "1.5rem" }}>
-                        Start Your Day
-                    </h3>
-                    <form onSubmit={(e) => handleOpen(e, false)} className="space-y-4">
-                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-                            {displayChannels.map((ch) => (
-                                <div key={ch.id}>
-                                    <label className="block text-sm font-medium text-slate-700 mb-1">
-                                        {ch.method} {ch.detail && `(${ch.detail})`} Opening
-                                    </label>
-                                    <input
-                                        type="number"
-                                        step="0.01"
-                                        value={openingBalances[ch.id] || ""}
-                                        onChange={(e) => handleBalanceChange(ch.id, e.target.value)}
-                                        placeholder="0.00"
-                                        className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-green-500"
-                                    />
-                                </div>
-                            ))}
-                        </div>
-                        <div className="flex flex-col sm:flex-row gap-3 pt-2">
-                            <button
-                                type="submit"
-                                disabled={isSubmitting}
-                                className="px-6 py-2.5 bg-green-600 hover:bg-green-700 text-white rounded-lg font-semibold transition-colors disabled:opacity-50"
-                            >
-                                {isSubmitting ? "Opening..." : "Open Session with Balances"}
-                            </button>
-                            <button
-                                type="button"
-                                onClick={(e) => handleOpen(e, true)}
-                                disabled={isSubmitting}
-                                className="px-6 py-2.5 bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 rounded-lg font-semibold transition-colors disabled:opacity-50"
-                            >
-                                Open with Zero Balances
-                            </button>
-                        </div>
-                    </form>
-                </div>
-            ) : null}
-
-            {/* ============================================
-          FINANCIAL INTELLIGENCE GRID
-          ============================================ */}
-            {summary && (
-                <div className="financial-grid">
-                    <div className="fin-hero">
-                        <div>
-                            <h2>Total Revenue Today</h2>
-                            <div className="hero-amount">
-                                KES {Number(summary.total_revenue).toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                            </div>
-                        </div>
-                        <div className="hero-stats">
-                            <div className="stat-item">
-                                <p>Gross Profit</p>
-                                <strong>KES {Number(summary.gross_profit).toLocaleString()}</strong>
-                            </div>
-                            <div className="stat-item">
-                                <p>Total Discounts</p>
-                                <strong>KES {Number(summary.total_discounts).toLocaleString()}</strong>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div className="fin-card">
-                        <h3><Wallet size={16} /> Tender Breakdown</h3>
-                        <div className="fin-row">
-                            <span className="fin-label">Cash Collected</span>
-                            <span className="fin-value success">KES {Number(summary.cash_collected).toLocaleString()}</span>
-                        </div>
-                        <div className="fin-row">
-                            <span className="fin-label">M-Pesa Collected</span>
-                            <span className="fin-value primary">KES {Number(summary.mpesa_collected).toLocaleString()}</span>
-                        </div>
-                        <div className="fin-row">
-                            <span className="fin-label">Credit Issued (On Account)</span>
-                            <span className="fin-value danger">KES {Number(summary.credit_issued).toLocaleString()}</span>
-                        </div>
-                    </div>
-
-                    <div className="fin-card">
-                        <h3><TrendingUp size={16} /> Adjustments</h3>
-                        <div className="fin-row">
-                            <span className="fin-label">Total Returns / Refunds</span>
-                            <span className="fin-value danger">KES {Number(summary.total_returns).toLocaleString()}</span>
-                        </div>
-                        <div className="fin-row">
-                            <span className="fin-label">Total Expenses</span>
-                            <span className="fin-value danger">KES {Number(summary.total_expenses).toLocaleString()}</span>
-                        </div>
-                        <div className="fin-row" style={{ borderTop: "2px solid #e2e8f0", marginTop: "0.5rem", paddingTop: "1rem" }}>
-                            <span className="fin-label" style={{ fontWeight: 600 }}>Expected Cash in Drawer</span>
-                            <span className="fin-value primary" style={{ fontSize: "1.2rem" }}>
-                                KES {Number(summary.expected_cash_in_drawer).toLocaleString()}
-                            </span>
-                        </div>
-                    </div>
+            {/* PARTIAL DATA WARNING */}
+            {shiftWarning && (
+                <div className="daily-alert daily-alert-warning">
+                    <AlertTriangle size={18} />
+                    <p>{shiftWarning}</p>
                 </div>
             )}
 
-            {/* SESSION HISTORY */}
-            <div className="sessions-panel">
-                <div className="sessions-header">
-                    <h3>Session History</h3>
-                </div>
-                <table className="sessions-table">
-                    <thead>
-                        <tr>
-                            <th>Date</th>
-                            <th>Status</th>
-                            <th>Opening</th>
-                            <th>Expected</th>
-                            <th>Counted</th>
-                            <th>Variance</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {sessions.length === 0 ? (
-                            <tr>
-                                <td colSpan={6} style={{ textAlign: "center", padding: "2rem", color: "#94a3b8" }}>
-                                    No sessions recorded yet.
-                                </td>
-                            </tr>
+            {/* WORK QUEUE OVERVIEW */}
+            {pendingWorkCount > 0 && (
+                <section className="daily-work-overview">
+                    <div className="daily-work-overview-icon">
+                        <ShieldCheck size={21} />
+                    </div>
+
+                    <div className="daily-work-overview-copy">
+                        <strong>{pendingWorkCount} item(s) need attention</strong>
+                        <span>
+                            Review outstanding reconciliations, approvals and
+                            cash transfers below.
+                        </span>
+                    </div>
+
+                    <div className="daily-work-overview-count">
+                        {pendingWorkCount}
+                    </div>
+                </section>
+            )}
+
+            {/* ==================================================
+                UNRECONCILED SHIFTS
+            ================================================== */}
+            {unreconciledShifts.length > 0 && (
+                <section className="daily-panel daily-attention-panel attention-amber">
+                    <div className="daily-section-heading">
+                        <div className="daily-section-icon amber-icon">
+                            <AlertTriangle size={19} />
+                        </div>
+
+                        <div>
+                            <h2>Unreconciled Shifts</h2>
+                            <p>
+                                These shifts were automatically closed without
+                                a physical cash count.
+                            </p>
+                        </div>
+
+                        <span className="daily-count-badge amber-badge">
+                            {unreconciledShifts.length}
+                        </span>
+                    </div>
+
+                    <div className="daily-action-grid">
+                        {unreconciledShifts.map((shift) => (
+                            <article
+                                key={shift.id}
+                                className="daily-action-card amber-card"
+                            >
+                                <div className="daily-action-card-top">
+                                    <span>Auto-closed shift</span>
+                                    <Clock3 size={15} />
+                                </div>
+
+                                <strong className="daily-action-amount">
+                                    {currency(shift.expected_cash)}
+                                </strong>
+
+                                <span className="daily-action-meta">
+                                    {formatDateTime(shift.closed_at)}
+                                </span>
+
+                                <button
+                                    type="button"
+                                    onClick={() => setReconcilingShift(shift)}
+                                    className="daily-action-button amber-button"
+                                >
+                                    Reconcile shift
+                                </button>
+                            </article>
+                        ))}
+                    </div>
+                </section>
+            )}
+
+            {/* ==================================================
+                PENDING APPROVALS
+            ================================================== */}
+            {pendingApprovalShifts.length > 0 && (
+                <section className="daily-panel daily-attention-panel attention-blue">
+                    <div className="daily-section-heading">
+                        <div className="daily-section-icon blue-icon">
+                            <ShieldCheck size={19} />
+                        </div>
+
+                        <div>
+                            <h2>Pending Shift Approvals</h2>
+                            <p>
+                                Review shifts that closed with a cash
+                                discrepancy before approving them.
+                            </p>
+                        </div>
+
+                        <span className="daily-count-badge blue-badge">
+                            {pendingApprovalShifts.length}
+                        </span>
+                    </div>
+
+                    <div className="daily-action-grid">
+                        {pendingApprovalShifts.map((shift) => {
+                            const variance = Number(shift.variance || 0);
+
+                            return (
+                                <article
+                                    key={shift.id}
+                                    className="daily-action-card blue-card"
+                                >
+                                    <div className="daily-action-card-top">
+                                        <span>Cash variance</span>
+                                        <ShieldCheck size={15} />
+                                    </div>
+
+                                    <strong
+                                        className={`daily-action-amount ${variance < 0
+                                            ? "text-danger"
+                                            : "text-success"
+                                            }`}
+                                    >
+                                        {variance > 0 ? "+" : ""}
+                                        {currency(variance)}
+                                    </strong>
+
+                                    <span className="daily-action-meta">
+                                        Closed {formatDateTime(shift.closed_at)}
+                                    </span>
+
+                                    <button
+                                        type="button"
+                                        onClick={() => setApprovingShift(shift)}
+                                        className="daily-action-button blue-button"
+                                    >
+                                        Review and approve
+                                    </button>
+                                </article>
+                            );
+                        })}
+                    </div>
+                </section>
+            )}
+
+            {/* ==================================================
+                RESUME SESSION
+            ================================================== */}
+            {!activeSession && todayClosedSession && (
+                <section className="daily-panel daily-resume-panel">
+                    <div className="daily-resume-icon">
+                        <RotateCcw size={23} />
+                    </div>
+
+                    <div className="daily-resume-content">
+                        <span className="daily-resume-label">
+                            DAILY SESSION CLOSED
+                        </span>
+
+                        <h2>Today's session was closed earlier</h2>
+
+                        <p>
+                            Closed at{" "}
+                            <strong>
+                                {formatDateTime(
+                                    todayClosedSession.closed_at,
+                                    "hh:mm a"
+                                )}
+                            </strong>
+                            . If the business is still operating, resume the
+                            same session rather than starting another one.
+                        </p>
+                    </div>
+
+                    <button
+                        type="button"
+                        onClick={handleResume}
+                        disabled={isSubmitting}
+                        className="daily-primary-button resume-button"
+                    >
+                        {isSubmitting ? (
+                            <Loader2 size={17} className="daily-spin" />
                         ) : (
-                            sessions.map((s) => (
-                                <tr key={s.id}>
-                                    <td style={{ fontWeight: 500 }}>{format(new Date(s.session_date), "MMM d, yyyy")}</td>
-                                    <td>
-                                        <span className={`status-badge ${s.status.toLowerCase()}`}>{s.status}</span>
-                                        {s.close_type === "AUTO" && (
-                                            <span
-                                                className="status-badge ml-1"
-                                                style={{
-                                                    background: "#fef3c7",
-                                                    color: "#92400e",
-                                                    padding: "2px 8px",
-                                                    borderRadius: "9999px",
-                                                    fontSize: "0.7rem",
-                                                    fontWeight: 600,
-                                                    marginLeft: "4px",
-                                                }}
-                                            >
-                                                AUTO
-                                            </span>
-                                        )}
-                                        {(s.resumed_count ?? 0) > 0 && (
-                                            <span style={{ marginLeft: "6px", fontSize: "0.7rem", color: "#b45309", fontWeight: 600 }}>
-                                                ×{s.resumed_count}
-                                            </span>
-                                        )}
-                                    </td>
-                                    <td>KES {Number(s.opening_cash).toLocaleString()}</td>
-                                    <td>{s.expected_cash ? `KES ${Number(s.expected_cash).toLocaleString()}` : "—"}</td>
-                                    <td>{s.actual_cash ? `KES ${Number(s.actual_cash).toLocaleString()}` : "—"}</td>
-                                    <td>
-                                        {s.variance ? (
-                                            <span
-                                                style={{
-                                                    fontWeight: 600,
-                                                    color:
-                                                        Number(s.variance) === 0
-                                                            ? "#16a34a"
-                                                            : Number(s.variance) > 0
-                                                                ? "#2563eb"
-                                                                : "#dc2626",
-                                                }}
-                                            >
-                                                {Number(s.variance) > 0 ? "+" : ""}
-                                                {Number(s.variance).toLocaleString()}
-                                            </span>
-                                        ) : (
-                                            "—"
-                                        )}
-                                    </td>
-                                </tr>
-                            ))
+                            <RotateCcw size={17} />
                         )}
-                    </tbody>
-                </table>
-            </div>
+                        {isSubmitting ? "Resuming..." : "Resume session"}
+                    </button>
+                </section>
+            )}
 
-            {/* ============================================
-          MODALS
-          ============================================ */}
+            {/* ==================================================
+                ACTIVE SESSION
+            ================================================== */}
+            {activeSession && (
+                <section className="daily-panel daily-session-panel">
+                    <div className="daily-session-heading">
+                        <div className="daily-session-title">
+                            <div className="daily-session-lock">
+                                <Lock size={19} />
+                            </div>
 
-            {/* Close shift (self or force) */}
+                            <div>
+                                <div className="daily-live-label">
+                                    <span className="daily-live-dot" />
+                                    SESSION ACTIVE
+                                </div>
+
+                                <h2>Today's payment reconciliation</h2>
+
+                                <p>
+                                    {formatDateTime(
+                                        activeSession.opened_at,
+                                        "MMMM d, yyyy • hh:mm a"
+                                    )}
+                                    {activeSession.resumed_count
+                                        ? ` • Resumed ${activeSession.resumed_count} time(s)`
+                                        : ""}
+                                </p>
+                            </div>
+                        </div>
+
+                        <span className="daily-status-pill status-open">
+                            OPEN
+                        </span>
+                    </div>
+
+                    {/* LIVE SUMMARY FAILURE */}
+                    {!liveSummary && (
+                        <div className="daily-alert daily-alert-warning">
+                            <AlertTriangle size={18} />
+                            <div>
+                                <strong>Live session figures unavailable</strong>
+                                <p>
+                                    The session is still open, but its channel
+                                    summary could not be retrieved. Refresh to
+                                    try again before closing the session.
+                                </p>
+                            </div>
+
+                            <button
+                                type="button"
+                                onClick={() => fetchData(false)}
+                                className="daily-alert-action"
+                            >
+                                Retry
+                            </button>
+                        </div>
+                    )}
+
+                    {liveSummary && (
+                        <>
+                            {/* PAYMENT CHANNELS */}
+                            <div className="daily-subsection-heading">
+                                <div>
+                                    <h3>Payment channel balances</h3>
+                                    <p>
+                                        Expected balances calculated from
+                                        opening funds, receipts, refunds and
+                                        recorded expenses.
+                                    </p>
+                                </div>
+                            </div>
+
+                            <div className="daily-channel-grid">
+                                {liveSummary.channel_summaries.map((channel) => (
+                                    <article
+                                        key={`${channel.method}-${channel.detail_key}`}
+                                        className="daily-channel-card"
+                                    >
+                                        <div className="daily-channel-top">
+                                            <div className="daily-channel-icon">
+                                                {channel.method === "CASH" ? (
+                                                    <Banknote size={19} />
+                                                ) : channel.method === "MPESA" ? (
+                                                    <Smartphone size={19} />
+                                                ) : channel.method === "CARD" ? (
+                                                    <CreditCard size={19} />
+                                                ) : (
+                                                    <Wallet size={19} />
+                                                )}
+                                            </div>
+
+                                            <div className="daily-channel-name">
+                                                <strong>
+                                                    {channelTitle(channel)}
+                                                </strong>
+                                                <span>Payment channel</span>
+                                            </div>
+                                        </div>
+
+                                        <div className="daily-channel-lines">
+                                            <div>
+                                                <span>Opening balance</span>
+                                                <strong>
+                                                    {currency(channel.opening_balance)}
+                                                </strong>
+                                            </div>
+
+                                            <div className="channel-positive">
+                                                <span>Received</span>
+                                                <strong>
+                                                    +{currency(channel.total_received)}
+                                                </strong>
+                                            </div>
+
+                                            <div className="channel-negative">
+                                                <span>Refunds</span>
+                                                <strong>
+                                                    -{currency(channel.total_refunds)}
+                                                </strong>
+                                            </div>
+
+                                            {Number(channel.total_expenses || 0) > 0 && (
+                                                <div className="channel-negative">
+                                                    <span>Expenses</span>
+                                                    <strong>
+                                                        -{currency(channel.total_expenses)}
+                                                    </strong>
+                                                </div>
+                                            )}
+
+                                            {Number(channel.total_change_given || 0) > 0 && (
+                                                <div>
+                                                    <span>Change given</span>
+                                                    <strong>
+                                                        {currency(channel.total_change_given)}
+                                                    </strong>
+                                                </div>
+                                            )}
+                                        </div>
+
+                                        <div className="daily-channel-expected">
+                                            <span>Expected balance</span>
+                                            <strong>
+                                                {currency(channel.expected_balance)}
+                                            </strong>
+                                        </div>
+                                    </article>
+                                ))}
+                            </div>
+
+                            {/* PENDING TRANSFERS */}
+                            {pendingTransfers.length > 0 && (
+                                <div className="daily-subsection">
+                                    <div className="daily-subsection-heading">
+                                        <div>
+                                            <h3>Pending cash transfers</h3>
+                                            <p>
+                                                Transfers awaiting confirmation
+                                                by the receiving cashier.
+                                            </p>
+                                        </div>
+
+                                        <span className="daily-count-badge indigo-badge">
+                                            {pendingTransfers.length}
+                                        </span>
+                                    </div>
+
+                                    <div className="daily-action-grid">
+                                        {pendingTransfers.map((transfer) => {
+                                            const targetShift = activeShifts.find(
+                                                (shift) =>
+                                                    shift.id === transfer.target_shift_id
+                                            );
+
+                                            const canConfirm =
+                                                targetShift?.user_id === user?.id ||
+                                                isManager;
+
+                                            return (
+                                                <article
+                                                    key={transfer.id}
+                                                    className="daily-transfer-card"
+                                                >
+                                                    <div className="daily-transfer-top">
+                                                        <ArrowLeftRight size={17} />
+                                                        <span>Awaiting receipt</span>
+                                                    </div>
+
+                                                    <strong>
+                                                        {currency(transfer.amount)}
+                                                    </strong>
+
+                                                    <p>
+                                                        {transfer.reason ||
+                                                            "No transfer reason provided"}
+                                                    </p>
+
+                                                    {canConfirm ? (
+                                                        <button
+                                                            type="button"
+                                                            onClick={async () => {
+                                                                const confirmed = window.confirm(
+                                                                    `Confirm receipt of ${currency(
+                                                                        transfer.amount
+                                                                    )}?`
+                                                                );
+
+                                                                if (!confirmed) return;
+
+                                                                try {
+                                                                    await confirmTransfer(
+                                                                        transfer.id
+                                                                    );
+                                                                    await fetchData(false);
+                                                                } catch (transferError) {
+                                                                    setError(
+                                                                        extractErrorMessage(
+                                                                            transferError,
+                                                                            "Failed to confirm transfer."
+                                                                        )
+                                                                    );
+                                                                }
+                                                            }}
+                                                            className="daily-action-button transfer-confirm-button"
+                                                        >
+                                                            Confirm receipt
+                                                        </button>
+                                                    ) : (
+                                                        <span className="daily-waiting-text">
+                                                            Waiting for receiving cashier
+                                                        </span>
+                                                    )}
+                                                </article>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* ACTIVE CASHIERS */}
+                            <div className="daily-subsection">
+                                <div className="daily-subsection-heading daily-cashier-heading">
+                                    <div>
+                                        <h3>Cashiers currently on shift</h3>
+                                        <p>
+                                            Individual cashier drawers operating
+                                            under this branch's daily session.
+                                        </p>
+                                    </div>
+
+                                    <div className="daily-cashier-heading-actions">
+                                        <span className="daily-count-badge neutral-badge">
+                                            {activeShifts.length}
+                                        </span>
+
+                                        {activeShifts.length >= 2 && (
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    setTransferModalOpen(true)
+                                                }
+                                                className="daily-secondary-button"
+                                            >
+                                                <ArrowLeftRight size={15} />
+                                                Transfer cash
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
+
+                                {activeShifts.length === 0 ? (
+                                    <div className="daily-empty-state">
+                                        <Users size={25} />
+                                        <strong>No active cashier shifts</strong>
+                                        <span>
+                                            Cashier shifts will appear here when
+                                            staff start their shifts.
+                                        </span>
+                                    </div>
+                                ) : (
+                                    <div className="daily-cashier-grid">
+                                        {activeShifts.map((shift) => (
+                                            <article
+                                                key={shift.id}
+                                                className="daily-cashier-card"
+                                            >
+                                                <div className="daily-cashier-top">
+                                                    <div className="daily-cashier-avatar">
+                                                        {getShiftCashierName(shift)
+                                                            .charAt(0)
+                                                            .toUpperCase()}
+                                                    </div>
+
+                                                    <div className="daily-cashier-identity">
+                                                        <strong>
+                                                            {getShiftCashierName(shift)}
+                                                        </strong>
+                                                        <span>
+                                                            <i />
+                                                            On shift
+                                                        </span>
+                                                    </div>
+                                                </div>
+
+                                                <div className="daily-cashier-figures">
+                                                    <div>
+                                                        <span>Opening cash</span>
+                                                        <strong>
+                                                            {currency(shift.opening_cash)}
+                                                        </strong>
+                                                    </div>
+
+                                                    <div>
+                                                        <span>Expected cash</span>
+                                                        <strong className="cashier-expected">
+                                                            {shift.expected_cash !== null &&
+                                                                shift.expected_cash !== undefined
+                                                                ? currency(shift.expected_cash)
+                                                                : "Not available"}
+                                                        </strong>
+                                                    </div>
+
+                                                    <div>
+                                                        <span>Started</span>
+                                                        <strong>
+                                                            {formatDateTime(
+                                                                shift.opened_at,
+                                                                "hh:mm a"
+                                                            )}
+                                                        </strong>
+                                                    </div>
+                                                </div>
+
+                                                <div className="daily-cashier-actions">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                            setAdjustingShift(shift)
+                                                        }
+                                                        className="daily-cashier-adjust"
+                                                    >
+                                                        <PlusCircle size={14} />
+                                                        Adjustment
+                                                    </button>
+
+                                                    <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                            setClosingShift({
+                                                                shift,
+                                                                expected:
+                                                                    shift.expected_cash || "0",
+                                                                mode: "force",
+                                                            })
+                                                        }
+                                                        className="daily-cashier-close"
+                                                    >
+                                                        <LogOut size={14} />
+                                                        Force close
+                                                    </button>
+                                                </div>
+                                            </article>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* CLOSE DAILY SESSION */}
+                            <form
+                                onSubmit={handleClose}
+                                className="daily-close-form"
+                            >
+                                <div className="daily-close-form-heading">
+                                    <div className="daily-close-icon">
+                                        <CheckCircle2 size={20} />
+                                    </div>
+
+                                    <div>
+                                        <h3>Close and reconcile daily session</h3>
+                                        <p>
+                                            Enter the actual balance counted
+                                            for each enabled payment channel.
+                                        </p>
+                                    </div>
+                                </div>
+
+                                <div className="daily-closing-grid">
+                                    {liveSummary.channel_summaries.map((channel) => {
+                                        const key =
+                                            `${channel.method}-${channel.detail_key}`;
+
+                                        return (
+                                            <div
+                                                key={key}
+                                                className="daily-form-field"
+                                            >
+                                                <label htmlFor={`actual-${key}`}>
+                                                    {channelTitle(channel)} counted
+                                                    balance
+                                                </label>
+
+                                                <span className="daily-field-hint">
+                                                    Expected:{" "}
+                                                    {currency(channel.expected_balance)}
+                                                </span>
+
+                                                <div className="daily-input-wrap">
+                                                    <span>KES</span>
+                                                    <input
+                                                        id={`actual-${key}`}
+                                                        required
+                                                        min="0"
+                                                        type="number"
+                                                        step="0.01"
+                                                        inputMode="decimal"
+                                                        value={actualBalances[key] || ""}
+                                                        onChange={(event) =>
+                                                            handleActualBalanceChange(
+                                                                key,
+                                                                event.target.value
+                                                            )
+                                                        }
+                                                        placeholder="0.00"
+                                                    />
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+
+                                <div className="daily-close-bottom">
+                                    <div className="daily-form-field daily-notes-field">
+                                        <label htmlFor="daily-session-notes">
+                                            Closing notes
+                                            <span>Optional</span>
+                                        </label>
+
+                                        <input
+                                            id="daily-session-notes"
+                                            type="text"
+                                            value={notes}
+                                            onChange={(event) =>
+                                                setNotes(event.target.value)
+                                            }
+                                            maxLength={500}
+                                            placeholder="Add any explanation about today's closing..."
+                                        />
+                                    </div>
+
+                                    <button
+                                        type="submit"
+                                        disabled={isSubmitting}
+                                        className="daily-primary-button daily-close-submit"
+                                    >
+                                        {isSubmitting ? (
+                                            <Loader2
+                                                size={18}
+                                                className="daily-spin"
+                                            />
+                                        ) : (
+                                            <CheckCircle2 size={18} />
+                                        )}
+
+                                        {isSubmitting
+                                            ? "Processing..."
+                                            : "Close session and reconcile"}
+                                    </button>
+                                </div>
+                            </form>
+                        </>
+                    )}
+                </section>
+            )}
+
+            {/* ==================================================
+                OPEN SESSION
+            ================================================== */}
+            {!activeSession && !todayClosedSession && (
+                <section className="daily-panel daily-open-panel">
+                    <div className="daily-open-heading">
+                        <div className="daily-open-icon">
+                            <Wallet size={23} />
+                        </div>
+
+                        <div>
+                            <span className="daily-open-label">
+                                START OF BUSINESS DAY
+                            </span>
+                            <h2>Open today's daily session</h2>
+                            <p>
+                                Enter the opening balances for the payment
+                                channels your branch uses.
+                            </p>
+                        </div>
+                    </div>
+
+                    <form
+                        onSubmit={(event) => handleOpen(event, false)}
+                        className="daily-open-form"
+                    >
+                        <div className="daily-opening-grid">
+                            {displayChannels.map((channel) => (
+                                <div
+                                    key={channel.id}
+                                    className="daily-form-field"
+                                >
+                                    <label htmlFor={`opening-${channel.id}`}>
+                                        {channel.display_name || channelTitle(channel)}
+                                        <span>Opening balance</span>
+                                    </label>
+
+                                    <div className="daily-input-wrap">
+                                        <span>KES</span>
+                                        <input
+                                            id={`opening-${channel.id}`}
+                                            type="number"
+                                            min="0"
+                                            step="0.01"
+                                            inputMode="decimal"
+                                            value={
+                                                openingBalances[channel.id] || ""
+                                            }
+                                            onChange={(event) =>
+                                                handleOpeningBalanceChange(
+                                                    channel.id,
+                                                    event.target.value
+                                                )
+                                            }
+                                            placeholder="0.00"
+                                        />
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+
+                        <div className="daily-open-actions">
+                            <button
+                                type="submit"
+                                disabled={isSubmitting}
+                                className="daily-primary-button"
+                            >
+                                {isSubmitting ? (
+                                    <Loader2
+                                        size={18}
+                                        className="daily-spin"
+                                    />
+                                ) : (
+                                    <CheckCircle2 size={18} />
+                                )}
+
+                                {isSubmitting
+                                    ? "Opening session..."
+                                    : "Open session with balances"}
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() => handleOpen(undefined, true)}
+                                disabled={isSubmitting}
+                                className="daily-secondary-button"
+                            >
+                                Open with zero balances
+                            </button>
+                        </div>
+                    </form>
+                </section>
+            )}
+
+            {/* ==================================================
+                DAILY FINANCIAL SUMMARY
+            ================================================== */}
+            <section className="daily-financial-section">
+                <div className="daily-section-title-row">
+                    <div>
+                        <div className="daily-section-kicker">
+                            <TrendingUp size={15} />
+                            FINANCIAL PERFORMANCE
+                        </div>
+
+                        <h2>Today's financial overview</h2>
+
+                        <p>
+                            Sales and payment figures recorded for{" "}
+                            {format(new Date(), "MMMM d, yyyy")}.
+                        </p>
+                    </div>
+                </div>
+
+                {summaryError && (
+                    <div className="daily-alert daily-alert-warning">
+                        <AlertTriangle size={18} />
+                        <p>{summaryError}</p>
+                        <button
+                            type="button"
+                            onClick={() => fetchData(false)}
+                            className="daily-alert-action"
+                        >
+                            Retry
+                        </button>
+                    </div>
+                )}
+
+                {summary ? (
+                    <>
+                        <div className="daily-financial-hero">
+                            <div className="daily-hero-main">
+                                <span>Total revenue today</span>
+                                <strong>{currency(summary.total_revenue)}</strong>
+                                <small>
+                                    Gross profit: {currency(summary.gross_profit)}
+                                </small>
+                            </div>
+
+                            <div className="daily-hero-side">
+                                <div>
+                                    <span>Total discounts</span>
+                                    <strong>
+                                        {currency(summary.total_discounts)}
+                                    </strong>
+                                </div>
+
+                                <div>
+                                    <span>Credit issued</span>
+                                    <strong>
+                                        {currency(summary.credit_issued)}
+                                    </strong>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="daily-metric-grid">
+                            <article className="daily-metric-card">
+                                <div className="daily-metric-icon metric-cash">
+                                    <Banknote size={19} />
+                                </div>
+                                <span>Cash collected</span>
+                                <strong>{currency(summary.cash_collected)}</strong>
+                                <small>Cash payments received</small>
+                            </article>
+
+                            <article className="daily-metric-card">
+                                <div className="daily-metric-icon metric-mpesa">
+                                    <Smartphone size={19} />
+                                </div>
+                                <span>M-Pesa collected</span>
+                                <strong>{currency(summary.mpesa_collected)}</strong>
+                                <small>Mobile money payments</small>
+                            </article>
+
+                            <article className="daily-metric-card">
+                                <div className="daily-metric-icon metric-card">
+                                    <CreditCard size={19} />
+                                </div>
+                                <span>Card collected</span>
+                                <strong>{currency(summary.card_collected)}</strong>
+                                <small>Card payments</small>
+                            </article>
+
+                            <article className="daily-metric-card">
+                                <div className="daily-metric-icon metric-bank">
+                                    <Building2 size={19} />
+                                </div>
+                                <span>Bank collected</span>
+                                <strong>{currency(summary.bank_collected)}</strong>
+                                <small>Bank payments</small>
+                            </article>
+                        </div>
+
+                        <div className="daily-financial-bottom-grid">
+                            <article className="daily-breakdown-card">
+                                <div className="daily-breakdown-heading">
+                                    <div className="daily-breakdown-icon expense-icon">
+                                        <TrendingUp size={18} />
+                                    </div>
+                                    <div>
+                                        <h3>Daily adjustments</h3>
+                                        <p>Returns and expenses recorded today</p>
+                                    </div>
+                                </div>
+
+                                <div className="daily-breakdown-line">
+                                    <span>Returns / refunds</span>
+                                    <strong className="text-danger">
+                                        {currency(summary.total_returns)}
+                                    </strong>
+                                </div>
+
+                                <div className="daily-breakdown-line">
+                                    <span>Operating expenses</span>
+                                    <strong className="text-danger">
+                                        {currency(summary.total_expenses)}
+                                    </strong>
+                                </div>
+
+                                <div className="daily-breakdown-line">
+                                    <span>Discounts</span>
+                                    <strong>
+                                        {currency(summary.total_discounts)}
+                                    </strong>
+                                </div>
+                            </article>
+
+                            <article className="daily-breakdown-card daily-drawer-card">
+                                <div className="daily-breakdown-heading">
+                                    <div className="daily-breakdown-icon drawer-icon">
+                                        <Wallet size={18} />
+                                    </div>
+                                    <div>
+                                        <h3>Expected cash in drawer</h3>
+                                        <p>
+                                            Reported cash position for the day
+                                        </p>
+                                    </div>
+                                </div>
+
+                                <strong className="daily-drawer-amount">
+                                    {currency(summary.expected_cash_in_drawer)}
+                                </strong>
+
+                                <span className="daily-drawer-caption">
+                                    Compare this figure with the session's
+                                    channel reconciliation.
+                                </span>
+                            </article>
+                        </div>
+                    </>
+                ) : (
+                    !summaryError && (
+                        <div className="daily-empty-state">
+                            <TrendingUp size={25} />
+                            <strong>No financial summary available</strong>
+                            <span>
+                                Daily financial figures will appear here when
+                                the report is available.
+                            </span>
+                        </div>
+                    )
+                )}
+            </section>
+
+            {/* ==================================================
+                SESSION HISTORY
+            ================================================== */}
+            <section className="daily-panel daily-history-panel">
+                <div className="daily-history-heading">
+                    <div>
+                        <div className="daily-section-kicker">
+                            <CalendarDays size={15} />
+                            AUDIT TRAIL
+                        </div>
+
+                        <h2>Daily session history</h2>
+
+                        <p>
+                            Review opening balances, expected cash, counted
+                            amounts and reconciliation variances.
+                        </p>
+                    </div>
+
+                    <span className="daily-count-badge neutral-badge">
+                        {sessions.length} records
+                    </span>
+                </div>
+
+                {sessions.length === 0 ? (
+                    <div className="daily-empty-state">
+                        <CalendarDays size={25} />
+                        <strong>No sessions recorded yet</strong>
+                        <span>
+                            Your daily session history will appear here.
+                        </span>
+                    </div>
+                ) : (
+                    <div className="daily-table-scroll">
+                        <table className="daily-sessions-table">
+                            <thead>
+                                <tr>
+                                    <th>Business date</th>
+                                    <th>Status</th>
+                                    <th>Opening cash</th>
+                                    <th>Expected</th>
+                                    <th>Counted</th>
+                                    <th>Variance</th>
+                                </tr>
+                            </thead>
+
+                            <tbody>
+                                {sessions.map((session) => {
+                                    const variance = session.variance;
+                                    const hasVariance =
+                                        variance !== null &&
+                                        variance !== undefined;
+
+                                    return (
+                                        <tr key={session.id}>
+                                            <td>
+                                                <strong>
+                                                    {formatDateTime(
+                                                        session.session_date,
+                                                        "MMM d, yyyy"
+                                                    )}
+                                                </strong>
+                                            </td>
+
+                                            <td>
+                                                <div className="daily-history-statuses">
+                                                    <span
+                                                        className={`daily-status-pill ${session.status === "OPEN"
+                                                            ? "status-open"
+                                                            : "status-closed"
+                                                            }`}
+                                                    >
+                                                        {session.status}
+                                                    </span>
+
+                                                    {session.close_type === "AUTO" && (
+                                                        <span className="daily-status-pill status-auto">
+                                                            AUTO
+                                                        </span>
+                                                    )}
+
+                                                    {(session.resumed_count ?? 0) > 0 && (
+                                                        <span className="daily-resumed-tag">
+                                                            Resumed ×
+                                                            {session.resumed_count}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            </td>
+
+                                            <td>
+                                                {currency(session.opening_cash)}
+                                            </td>
+
+                                            <td>
+                                                {session.expected_cash !== null
+                                                    ? currency(session.expected_cash)
+                                                    : "—"}
+                                            </td>
+
+                                            <td>
+                                                {session.actual_cash !== null
+                                                    ? currency(session.actual_cash)
+                                                    : "—"}
+                                            </td>
+
+                                            <td>
+                                                {hasVariance ? (
+                                                    <strong
+                                                        className={getVarianceClass(
+                                                            variance
+                                                        )}
+                                                    >
+                                                        {Number(variance) > 0
+                                                            ? "+"
+                                                            : ""}
+                                                        {currency(variance)}
+                                                    </strong>
+                                                ) : (
+                                                    "—"
+                                                )}
+                                            </td>
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </section>
+
+            {/* ==================================================
+                MODALS
+            ================================================== */}
+
             {closingShift && (
                 <CloseShiftModal
                     isOpen={!!closingShift}
@@ -950,7 +1799,6 @@ export default function DailyReportPage() {
                 />
             )}
 
-            {/* Reconcile auto-closed */}
             {reconcilingShift && (
                 <ReconcileShiftModal
                     isOpen={!!reconcilingShift}
@@ -960,7 +1808,6 @@ export default function DailyReportPage() {
                 />
             )}
 
-            {/* Approve pending */}
             {approvingShift && (
                 <ApproveShiftModal
                     isOpen={!!approvingShift}
@@ -970,7 +1817,6 @@ export default function DailyReportPage() {
                 />
             )}
 
-            {/* Transfer between drawers */}
             {transferModalOpen && user?.branch_id && (
                 <CashTransferModal
                     isOpen={transferModalOpen}
@@ -978,14 +1824,17 @@ export default function DailyReportPage() {
                     branchId={user.branch_id}
                     activeShifts={activeShifts}
                     currentUserId={user.id}
-                    onSuccess={(t: CashTransfer) => {
+                    onSuccess={(transfer: CashTransfer) => {
                         afterMutation();
-                        console.info("Transfer created", t.id, "— awaiting confirmation");
+                        console.info(
+                            "Transfer created",
+                            transfer.id,
+                            "— awaiting confirmation"
+                        );
                     }}
                 />
             )}
 
-            {/* Cash adjustment */}
             {adjustingShift && user?.branch_id && activeSession && (
                 <CashAdjustmentModal
                     isOpen={!!adjustingShift}
