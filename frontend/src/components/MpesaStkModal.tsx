@@ -1,11 +1,11 @@
 import { AlertTriangle, CheckCircle2, Loader2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
+    extractErrorMessage,
     getMpesaStatus,
     sendMpesaStkPush,
     type MpesaStatusResponse,
 } from "../lib/api";
-// M3 UPDATE: Corrected path to match your actual filename + aliased the type
 import {
     useBranchMpesaChannels,
     type PaymentChannel as BranchChannel,
@@ -16,7 +16,8 @@ interface Props {
     onClose: () => void;
     orderId: string;
     branchId: string;
-    orderTotal: number; // for display only
+    orderTotal: number; // amount to charge via STK (full or split portion)
+    initialPhone?: string;
     onSuccess: () => void; // called after confirmed payment
 }
 
@@ -37,6 +38,7 @@ export default function MpesaStkModal({
     orderId,
     branchId,
     orderTotal,
+    initialPhone,
     onSuccess,
 }: Props) {
     const { channels, loading: channelsLoading } = useBranchMpesaChannels(branchId);
@@ -49,16 +51,18 @@ export default function MpesaStkModal({
     const [attemptId, setAttemptId] = useState<string | null>(null);
     const [lastStatus, setLastStatus] = useState<MpesaStatusResponse | null>(null);
     const [elapsed, setElapsed] = useState(0);
+    const [checkingStatus, setCheckingStatus] = useState(false);
 
     // Refs for cleanup
     const pollTimerRef = useRef<number | null>(null);
     const timeoutTimerRef = useRef<number | null>(null);
     const tickTimerRef = useRef<number | null>(null);
+    const successTimerRef = useRef<number | null>(null);
     const cancelledRef = useRef(false);
 
-    // Auto-pick first M-Pesa channel
+    // Auto-pick first M-Pesa channel (or recover if current channel was removed)
     useEffect(() => {
-        if (!channelId && channels.length > 0) {
+        if (channels.length > 0 && !channels.some((c) => c.id === channelId)) {
             setChannelId(channels[0].id);
         }
     }, [channels, channelId]);
@@ -66,16 +70,18 @@ export default function MpesaStkModal({
     // Reset state when modal opens
     useEffect(() => {
         if (isOpen) {
+            clearAllTimers();
             setPhase("form");
-            setPhone("");
+            setPhone(initialPhone?.trim() || "");
             setAccountNumber("");
             setError(null);
             setAttemptId(null);
             setLastStatus(null);
             setElapsed(0);
+            setCheckingStatus(false);
             cancelledRef.current = false;
         }
-    }, [isOpen]);
+    }, [isOpen, initialPhone]);
 
     // Cleanup all timers
     function clearAllTimers() {
@@ -91,6 +97,10 @@ export default function MpesaStkModal({
             window.clearInterval(tickTimerRef.current);
             tickTimerRef.current = null;
         }
+        if (successTimerRef.current) {
+            window.clearTimeout(successTimerRef.current);
+            successTimerRef.current = null;
+        }
     }
 
     // Cleanup on unmount
@@ -105,6 +115,18 @@ export default function MpesaStkModal({
         (c) => c.id === channelId
     );
     const isPaybill = selectedChannel?.detail?.toUpperCase() === "PAYBILL";
+
+    function scheduleSuccessCallback(delayMs: number) {
+        if (successTimerRef.current) {
+            window.clearTimeout(successTimerRef.current);
+        }
+        successTimerRef.current = window.setTimeout(() => {
+            if (!cancelledRef.current) {
+                onSuccess();
+                onClose();
+            }
+        }, delayMs);
+    }
 
     async function handleSend() {
         setError(null);
@@ -125,9 +147,9 @@ export default function MpesaStkModal({
 
         setPhase("sending");
         try {
-            const channelType = (
-                selectedChannel?.detail?.toUpperCase() as "TILL" | "PAYBILL" | "POCHI"
-            ) || "TILL";
+            const channelType =
+                (selectedChannel?.detail?.toUpperCase() as "TILL" | "PAYBILL" | "POCHI") ||
+                "TILL";
 
             const res = await sendMpesaStkPush(orderId, {
                 phone: trimmed,
@@ -143,15 +165,14 @@ export default function MpesaStkModal({
         } catch (err: any) {
             if (cancelledRef.current) return;
             setPhase("form");
-            setError(
-                err?.response?.data?.detail ||
-                err?.message ||
-                "Failed to send STK Push."
-            );
+            setError(extractErrorMessage(err, "Failed to send STK Push."));
         }
     }
 
     function startPolling() {
+        clearAllTimers();
+        setElapsed(0);
+
         // Start elapsed ticker
         const startedAt = Date.now();
         tickTimerRef.current = window.setInterval(() => {
@@ -169,12 +190,7 @@ export default function MpesaStkModal({
                 if (status.status === "SUCCESS") {
                     clearAllTimers();
                     setPhase("success");
-                    setTimeout(() => {
-                        if (!cancelledRef.current) {
-                            onSuccess();
-                            onClose();
-                        }
-                    }, 1500);
+                    scheduleSuccessCallback(1500);
                     return;
                 }
 
@@ -189,7 +205,9 @@ export default function MpesaStkModal({
                         status.result_desc ||
                         (status.status === "CANCELLED"
                             ? "Customer cancelled or the request timed out."
-                            : "M-Pesa rejected the payment.")
+                            : status.status === "RECONCILIATION_REQUIRED"
+                                ? "Payment status is uncertain. Verify with M-Pesa before retrying."
+                                : "M-Pesa rejected the payment.")
                     );
                     return;
                 }
@@ -207,26 +225,39 @@ export default function MpesaStkModal({
     }
 
     async function handleCheckStatus() {
-        // Manual retry of a single status check after timeout
+        if (checkingStatus) return;
+        setError(null);
+        setCheckingStatus(true);
         try {
             const status = await getMpesaStatus(orderId);
+            if (cancelledRef.current) return;
             setLastStatus(status);
+
             if (status.status === "SUCCESS") {
+                clearAllTimers();
                 setPhase("success");
-                setTimeout(() => {
-                    onSuccess();
-                    onClose();
-                }, 1000);
+                scheduleSuccessCallback(1000);
             } else if (status.status === "PENDING") {
                 // Restart polling
                 setPhase("waiting");
                 startPolling();
             } else {
+                clearAllTimers();
                 setPhase("failed");
-                setError(status.result_desc || "M-Pesa payment did not complete.");
+                setError(
+                    status.result_desc ||
+                    (status.status === "RECONCILIATION_REQUIRED"
+                        ? "Payment status is uncertain. Verify with M-Pesa before retrying."
+                        : "M-Pesa payment did not complete.")
+                );
             }
         } catch (err: any) {
-            setError(err?.response?.data?.detail || "Could not check status.");
+            if (cancelledRef.current) return;
+            setError(extractErrorMessage(err, "Could not check status."));
+        } finally {
+            if (!cancelledRef.current) {
+                setCheckingStatus(false);
+            }
         }
     }
 
@@ -238,6 +269,8 @@ export default function MpesaStkModal({
 
     if (!isOpen) return null;
 
+    const remainingSeconds = Math.max(0, 90 - elapsed);
+
     return (
         <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/50 p-4">
             <div className="bg-white rounded-xl shadow-xl w-full max-w-md">
@@ -246,7 +279,7 @@ export default function MpesaStkModal({
                     <div>
                         <h2 className="text-lg font-bold text-slate-900">M-Pesa Payment</h2>
                         <p className="text-sm text-slate-500">
-                            Order total: KES {orderTotal.toFixed(2)}
+                            Amount to charge: KES {orderTotal.toFixed(2)}
                         </p>
                     </div>
                     <button
@@ -345,7 +378,7 @@ export default function MpesaStkModal({
                                 </span>
                             </div>
                             <p className="text-sm text-slate-500">
-                                They have up to <strong>{90 - elapsed}s</strong> remaining.
+                                They have up to <strong>{remainingSeconds}s</strong> remaining.
                                 Check their phone — the STK prompt should have appeared.
                             </p>
                             <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
@@ -448,8 +481,10 @@ export default function MpesaStkModal({
                             </button>
                             <button
                                 onClick={handleCheckStatus}
-                                className="px-4 py-2 text-sm font-medium text-white bg-amber-600 hover:bg-amber-700 rounded-lg"
+                                disabled={checkingStatus}
+                                className="px-4 py-2 text-sm font-medium text-white bg-amber-600 hover:bg-amber-700 rounded-lg disabled:opacity-50 flex items-center gap-2"
                             >
+                                {checkingStatus && <Loader2 size={14} className="animate-spin" />}
                                 Check Status Again
                             </button>
                         </>

@@ -177,9 +177,9 @@
 
 .ajx-split-row {
     display: grid;
-    grid-template-columns: minmax(110px, .85fr) minmax(0, 1.4fr) 38px;
+    grid-template-columns: minmax(105px, .85fr) minmax(0, 1.35fr) auto auto;
     align-items: center;
-    gap: 9px;
+    gap: 8px;
 }
 
 .ajx-split-row-method,
@@ -761,5 +761,86 @@
 
     .ajx-receipt-header svg {
         color: #000 !important;
+    }
+}
+
+/* Payment cards & upgraded M-Pesa UX */
+
+.ajx-payment-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    background: #fff;
+}
+
+.ajx-exact-btn {
+    min-height: 40px;
+    padding: 0 12px;
+    border: 1px solid #bfdbfe;
+    border-radius: 9px;
+    background: #eff6ff;
+    color: #1d4ed8;
+    font-size: .78rem;
+    font-weight: 700;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background .15s, border-color .15s;
+}
+
+.ajx-exact-btn:hover {
+    background: #dbeafe;
+    border-color: #93c5fd;
+}
+
+.ajx-mpesa-mode-toggle {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    padding: 4px;
+    border-radius: 10px;
+    background: #e2e8f0;
+}
+
+.ajx-mpesa-mode-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 36px;
+    padding: 6px 10px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: #475569;
+    font-size: .8rem;
+    font-weight: 650;
+    cursor: pointer;
+    transition: background .15s, color .15s, box-shadow .15s;
+}
+
+.ajx-mpesa-mode-btn.active {
+    background: #fff;
+    color: #1d4ed8;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, .12);
+}
+
+.ajx-field-hint {
+    color: #64748b;
+    font-size: .75rem;
+    line-height: 1.4;
+}
+
+@media (max-width: 640px) {
+    .ajx-split-row {
+        grid-template-columns: minmax(90px, .9fr) minmax(0, 1.2fr) auto auto;
+        gap: 6px;
+    }
+
+    .ajx-exact-btn {
+        padding: 0 9px;
+        font-size: .74rem;
     }
 }
