@@ -803,10 +803,7 @@ def initiate_order_mpesa_stk_push(
     if existing_pending:
         raise HTTPException(status_code=409, detail="An M-Pesa payment request is already pending for this order.")
 
-    # 1. Load Branch Credentials
-    mpesa_creds = get_branch_mpesa_credentials(db, order.branch_id)
-
-    # 2. Validate Input
+    # 1. Validate Input
     phone = payload.get("phone", "").strip()
     normalized_phone = normalize_phone(phone)
 
@@ -815,12 +812,26 @@ def initiate_order_mpesa_stk_push(
         raise HTTPException(status_code=400, detail="M-Pesa requires a whole-shilling order total of at least KES 1.")
 
     channel_type = str(payload.get("channel_type") or "TILL").upper()
-    account_number = payload.get("account_number")  # Paybill requires this
+    requested_account_number = (payload.get("account_number") or "").strip() or None
 
-    # Find the selected channel in the branch's config (if any)
-    matched_channel = next(
-        (c for c in mpesa_creds["channels"] if c.get("method") == "MPESA" and c.get("detail") == channel_type),
-        None
+    if channel_type == "POCHI":
+        raise HTTPException(
+            status_code=400,
+            detail="Pochi la Biashara does not support direct Daraja STK Push. Ask the customer to pay to your Pochi number and enter the 10-character M-Pesa code manually.",
+        )
+
+    # 2. Load Branch Credentials matched by channel type
+    mpesa_creds = get_branch_mpesa_credentials(
+        db,
+        order.branch_id,
+        channel_type=channel_type,
+    )
+
+    effective_till_number = mpesa_creds.get("till_number") if channel_type == "TILL" else None
+    effective_account_number = (
+        (requested_account_number or mpesa_creds.get("account_number"))
+        if channel_type == "PAYBILL"
+        else None
     )
 
     # 3. Call Daraja
@@ -840,10 +851,10 @@ def initiate_order_mpesa_stk_push(
             transaction_desc=f"Order {order.order_code}",
             callback_url=mpesa_config.get_callback_url(),
             channel_type=channel_type,
-            account_number=account_number,
+            account_number=effective_account_number,
+            till_number=effective_till_number,
         )
     except MpesaError as e:
-        # Log the failure in a FAILED attempt for audit purposes
         attempt = MpesaAttempt(
             organization_id=current_user.organization_id,
             branch_id=order.branch_id,
@@ -852,9 +863,9 @@ def initiate_order_mpesa_stk_push(
             amount=order.total,
             account_reference=order.order_code,
             channel_type=channel_type,
-            channel_id=matched_channel.get("id") if matched_channel else None,
+            channel_id=mpesa_creds.get("channel_id"),
             shortcode_used=mpesa_creds["shortcode"],
-            account_number_used=account_number,
+            account_number_used=effective_till_number if channel_type == "TILL" else effective_account_number,
             status="FAILED",
             result_desc=str(e),
             initiated_by_user_id=current_user.id,
@@ -873,9 +884,9 @@ def initiate_order_mpesa_stk_push(
         amount=order.total,
         account_reference=order.order_code,
         channel_type=channel_type,
-        channel_id=matched_channel.get("id") if matched_channel else None,
+        channel_id=mpesa_creds.get("channel_id"),
         shortcode_used=mpesa_creds["shortcode"],
-        account_number_used=account_number,
+        account_number_used=effective_till_number if channel_type == "TILL" else effective_account_number,
         merchant_request_id=result.get("merchant_request_id"),
         checkout_request_id=result.get("checkout_request_id"),
         status="PENDING",
@@ -884,15 +895,7 @@ def initiate_order_mpesa_stk_push(
     )
     db.add(attempt)
     db.commit()
-    db.refresh(attempt)
-
-    return {
-        "success": True,
-        "mpesa_attempt_id": str(attempt.id),
-        "checkout_request_id": attempt.checkout_request_id,
-        "message": result.get("customer_message") or "STK Push sent. Ask the customer to enter their M-Pesa PIN.",
-    }
-
+    
 
 # ============================================================
 # M-PESA STATUS POLL

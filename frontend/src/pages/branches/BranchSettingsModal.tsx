@@ -1,4 +1,4 @@
-import { api } from "@/lib/api";
+import { api, extractErrorMessage } from "@/lib/api";
 import { Loader2, Plus, Save, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import BranchPaymentChannelsTab from "./BranchPaymentChannelsTab";
@@ -19,8 +19,9 @@ type MpesaEnvironment = "sandbox" | "production";
 type MpesaChannel = {
     id: string; // e.g., ch_till01
     type: "TILL" | "PAYBILL" | "POCHI";
-    shortcode: string;
-    account_number?: string;
+    shortcode: string; // Store Number (TILL) | Paybill Number (PAYBILL) | Phone Number (POCHI)
+    till_number?: string; // Buy Goods Till Number (PartyB) when different from Store Number
+    account_number?: string; // Optional default Account Reference (PAYBILL)
     passkey?: string; // Leave blank to keep saved passkey
     has_passkey?: boolean;
 };
@@ -135,6 +136,7 @@ export default function BranchSettingsModal({
                         id: c.id || `ch_${Math.random().toString(36).slice(2, 6)}`,
                         type: c.type || "TILL",
                         shortcode: c.shortcode || "",
+                        till_number: c.till_number || "",
                         account_number: c.account_number || "",
                         passkey: "", // Never populate passkeys
                         has_passkey: Boolean(c.passkey_encrypted || c.has_passkey),
@@ -159,7 +161,7 @@ export default function BranchSettingsModal({
                 populateMpesa(effectiveSettings.mpesa || branch.mpesa);
             } catch (err: any) {
                 if (!cancelled) {
-                    setError(err.response?.data?.detail || "Could not load settings.");
+                    setError(extractErrorMessage(err, "Could not load settings."));
                 }
             } finally {
                 if (!cancelled) setIsLoadingMpesa(false);
@@ -187,7 +189,7 @@ export default function BranchSettingsModal({
             onSave();
             onClose();
         } catch (err: any) {
-            setError(err.response?.data?.detail || "Failed to save receipt settings");
+            setError(extractErrorMessage(err, "Failed to save receipt settings"));
         } finally {
             setIsSaving(false);
         }
@@ -201,9 +203,15 @@ export default function BranchSettingsModal({
                 id: ch.id,
                 type: ch.type,
                 shortcode: ch.shortcode.trim(),
-                account_number: ch.account_number?.trim() || undefined,
+                till_number:
+                    ch.type === "TILL" ? ch.till_number?.trim() || undefined : undefined,
+                account_number:
+                    ch.type === "PAYBILL"
+                        ? ch.account_number?.trim() || undefined
+                        : undefined,
                 // Blank passkey tells backend to preserve the existing encrypted passkey
-                passkey: ch.passkey?.trim() || undefined,
+                passkey:
+                    ch.type === "POCHI" ? undefined : ch.passkey?.trim() || undefined,
             }));
 
             const mpesaPayload: Record<string, unknown> = {
@@ -225,7 +233,7 @@ export default function BranchSettingsModal({
             onSave();
             onClose();
         } catch (err: any) {
-            setError(err.response?.data?.detail || "Failed to save M-Pesa API settings");
+            setError(extractErrorMessage(err, "Failed to save M-Pesa API settings"));
         } finally {
             setIsSaving(false);
         }
@@ -240,6 +248,7 @@ export default function BranchSettingsModal({
                     id: `ch_${Math.random().toString(36).slice(2, 6)}`,
                     type: "TILL",
                     shortcode: "",
+                    till_number: "",
                     passkey: "",
                     account_number: "",
                     has_passkey: false,
@@ -449,7 +458,7 @@ export default function BranchSettingsModal({
                                                     <Trash2 size={16} />
                                                 </button>
 
-                                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-1">
+                                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-1 pr-8">
                                                     <div>
                                                         <label className="block text-xs font-medium text-slate-600 mb-1">
                                                             Type
@@ -470,9 +479,14 @@ export default function BranchSettingsModal({
                                                             <option value="POCHI">Pochi la Biashara</option>
                                                         </select>
                                                     </div>
+
                                                     <div>
                                                         <label className="block text-xs font-medium text-slate-600 mb-1">
-                                                            Shortcode / Store Number
+                                                            {ch.type === "TILL"
+                                                                ? "Store Number (Head Office)"
+                                                                : ch.type === "PAYBILL"
+                                                                    ? "Paybill Number"
+                                                                    : "Pochi Phone Number"}
                                                         </label>
                                                         <input
                                                             type="text"
@@ -485,14 +499,41 @@ export default function BranchSettingsModal({
                                                                 )
                                                             }
                                                             className={inputClass}
-                                                            placeholder="e.g. 4117234"
+                                                            placeholder={
+                                                                ch.type === "TILL"
+                                                                    ? "e.g. 4117234"
+                                                                    : ch.type === "PAYBILL"
+                                                                        ? "e.g. 400200 or 174379"
+                                                                        : "e.g. 0712 345 678"
+                                                            }
                                                         />
                                                     </div>
 
-                                                    {ch.type === "PAYBILL" && (
-                                                        <div>
+                                                    {ch.type === "TILL" && (
+                                                        <div className="sm:col-span-2">
                                                             <label className="block text-xs font-medium text-slate-600 mb-1">
-                                                                Account Number
+                                                                Till Number (Buy Goods Till)
+                                                            </label>
+                                                            <input
+                                                                type="text"
+                                                                value={ch.till_number || ""}
+                                                                onChange={(e) =>
+                                                                    updateMpesaChannel(
+                                                                        ch.id,
+                                                                        "till_number",
+                                                                        e.target.value
+                                                                    )
+                                                                }
+                                                                className={inputClass}
+                                                                placeholder="e.g. 9876543 (leave blank only if same as Store Number)"
+                                                            />
+                                                        </div>
+                                                    )}
+
+                                                    {ch.type === "PAYBILL" && (
+                                                        <div className="sm:col-span-2">
+                                                            <label className="block text-xs font-medium text-slate-600 mb-1">
+                                                                Default Account Number (Optional)
                                                             </label>
                                                             <input
                                                                 type="text"
@@ -510,33 +551,39 @@ export default function BranchSettingsModal({
                                                         </div>
                                                     )}
 
-                                                    <div className={ch.type === "PAYBILL" ? "" : "sm:col-span-2"}>
-                                                        <label className="block text-xs font-medium text-slate-600 mb-1">
-                                                            Passkey{" "}
-                                                            {ch.has_passkey && (
-                                                                <span className="font-normal text-green-600">
-                                                                    (Saved)
-                                                                </span>
-                                                            )}
-                                                        </label>
-                                                        <input
-                                                            type="password"
-                                                            value={ch.passkey || ""}
-                                                            onChange={(e) =>
-                                                                updateMpesaChannel(
-                                                                    ch.id,
-                                                                    "passkey",
-                                                                    e.target.value
-                                                                )
-                                                            }
-                                                            className={inputClass}
-                                                            placeholder={
-                                                                ch.has_passkey
-                                                                    ? "Leave blank to keep saved"
-                                                                    : "Enter Daraja passkey"
-                                                            }
-                                                        />
-                                                    </div>
+                                                    {ch.type === "POCHI" ? (
+                                                        <div className="sm:col-span-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                                                            Safaricom&apos;s public Daraja STK Push API does not support Pochi la Biashara directly. Cashiers should record Pochi payments using the manual 10-character M-Pesa code at checkout.
+                                                        </div>
+                                                    ) : (
+                                                        <div className="sm:col-span-2">
+                                                            <label className="block text-xs font-medium text-slate-600 mb-1">
+                                                                Passkey{" "}
+                                                                {ch.has_passkey && (
+                                                                    <span className="font-normal text-green-600">
+                                                                        (Saved)
+                                                                    </span>
+                                                                )}
+                                                            </label>
+                                                            <input
+                                                                type="password"
+                                                                value={ch.passkey || ""}
+                                                                onChange={(e) =>
+                                                                    updateMpesaChannel(
+                                                                        ch.id,
+                                                                        "passkey",
+                                                                        e.target.value
+                                                                    )
+                                                                }
+                                                                className={inputClass}
+                                                                placeholder={
+                                                                    ch.has_passkey
+                                                                        ? "Leave blank to keep saved"
+                                                                        : "Enter Daraja passkey"
+                                                                }
+                                                            />
+                                                        </div>
+                                                    )}
                                                 </div>
                                             </div>
                                         ))}

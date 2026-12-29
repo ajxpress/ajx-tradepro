@@ -78,7 +78,7 @@ class DarajaClient:
     ):
         self.consumer_key = consumer_key
         self.consumer_secret = consumer_secret
-        self.shortcode = str(shortcode)
+        self.shortcode = str(shortcode).strip()
         self.passkey = passkey
         self.environment = (environment or "sandbox").lower()
         self.timeout = timeout_seconds
@@ -96,6 +96,7 @@ class DarajaClient:
         callback_url: str,
         channel_type: str = "TILL",   # TILL | PAYBILL | POCHI
         account_number: Optional[str] = None,
+        till_number: Optional[str] = None,
     ) -> dict:
         """
         Returns { merchant_request_id, checkout_request_id, customer_message, raw }.
@@ -109,15 +110,24 @@ class DarajaClient:
 
         channel_type = (channel_type or "TILL").upper()
         if channel_type == "PAYBILL":
+            # Paybill: BusinessShortCode == PartyB == Paybill number;
+            # AccountReference == customer/invoice account number.
             transaction_type = "CustomerPayBillOnline"
-            party_b = str(self.shortcode)
-            account_ref = (account_number or account_reference or "AJX")[:12]
-        else:
-            # TILL and POCHI both use Buy Goods in Daraja.
-            # If a separate till number is passed in account_number, use it as PartyB.
+            party_b = self.shortcode
+            account_ref = str(account_number or account_reference or "AJX").strip()[:12]
+        elif channel_type == "TILL":
+            # Buy Goods (Till): BusinessShortCode == Store Number (Head Office);
+            # PartyB == Till Number (falls back to shortcode if same).
             transaction_type = "CustomerBuyGoodsOnline"
-            party_b = str(account_number or self.shortcode)
-            account_ref = (account_reference or "AJX")[:12]
+            party_b = str(till_number or self.shortcode).strip()
+            account_ref = str(account_reference or "AJX").strip()[:12]
+        elif channel_type == "POCHI":
+            raise MpesaError(
+                "Pochi la Biashara does not support direct Daraja STK Push. "
+                "Ask the customer to pay to your Pochi number and enter the 10-character M-Pesa code manually."
+            )
+        else:
+            raise MpesaError(f"Unsupported M-Pesa channel type: {channel_type}")
 
         token = get_token(
             consumer_key=self.consumer_key,
@@ -155,8 +165,6 @@ class DarajaClient:
                     },
                 )
         except (httpx.ReadTimeout, httpx.ConnectTimeout) as exc:
-            # The request left our side but we didn't get a response.
-            # Provider state is UNKNOWN. Caller must reconcile via query.
             raise MpesaAmbiguousError(f"Daraja STK timeout: {exc}") from exc
         except httpx.RequestError as exc:
             raise MpesaError(f"Daraja STK network error: {exc}") from exc
@@ -204,7 +212,7 @@ class DarajaClient:
             result_code: str,
             result_desc: str,
             receipt_number: Optional[str],
-            is_final: bool,    # True if code is final (0 or known-terminal)
+            is_final: bool,
             raw: dict,
           }
         """
@@ -248,13 +256,9 @@ class DarajaClient:
                 f"Daraja returned non-JSON query response (HTTP {resp.status_code})"
             )
 
-        # Query endpoint sometimes returns 400 with errorCode=500.001.1001
-        # ("The transaction is being processed") — that's not a failure, it's
-        # "still pending". Handle both 200-with-ResultCode and 400-with-errorCode.
         code = str(data.get("ResultCode") or data.get("errorCode") or "")
         desc = data.get("ResultDesc") or data.get("errorMessage") or ""
 
-        # Receipt can be in CallbackMetadata (rare) or in the response body
         receipt = None
         meta = data.get("CallbackMetadata") or {}
         for item in (meta.get("Item") or []):
@@ -263,8 +267,8 @@ class DarajaClient:
                 break
 
         # Final codes: 0 = success, 1032 = cancelled, 1037 = timeout,
-        # 2001 = wrong PIN. 1 = generic fail.
-        final_codes = {"0", "1", "1032", "1037", "2001"}
+        # 2001 = wrong PIN, 2002 = store/till mismatch. 1 = generic fail.
+        final_codes = {"0", "1", "1032", "1037", "2001", "2002"}
 
         return {
             "result_code": code,
