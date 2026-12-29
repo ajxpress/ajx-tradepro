@@ -39,7 +39,7 @@ export default function ProductList() {
 
   const cacheKey = `products-${user?.branch_id || "no-branch"}-${user?.organization_id || "no-org"}`;
 
-  const { data: productData, isLoading } = useCachedFetch<Product[]>(
+  const { data: productData, isLoading, error, refetch } = useCachedFetch<Product[]>(
     cacheKey,
     "/products"
   );
@@ -213,9 +213,22 @@ export default function ProductList() {
         )}
       </div>
 
-      {/* LOADING */}
+      {/* LOADING / ERROR / DATA */}
       {isLoading ? (
         <TableSkeleton rows={5} />
+      ) : error ? (
+        <div className="product-mobile-empty">
+          <AlertCircle size={44} />
+          <strong>Could not load products</strong>
+          <span>{error}</span>
+          <button
+            type="button"
+            className="product-add-button"
+            onClick={() => refetch()}
+          >
+            Retry
+          </button>
+        </div>
       ) : (
         <>
           {/* DESKTOP TABLE */}

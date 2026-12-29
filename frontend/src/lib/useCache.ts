@@ -1,6 +1,5 @@
-
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api } from "./api";
+import { api, extractErrorMessage } from "./api";
 
 type CacheEntry<T = any> = {
     data: T;
@@ -108,14 +107,12 @@ export function useCachedFetch<T = any>(
                     inFlight.set(cacheKey, request);
                 }
 
-                const result = await request as T;
+                const result = (await request) as T;
 
                 setData(result);
                 setError(null);
             } catch (err: any) {
-                setError(
-                    err.response?.data?.detail || "Failed to load data"
-                );
+                setError(extractErrorMessage(err, "Failed to load data"));
             } finally {
                 inFlight.delete(cacheKey);
                 setIsLoading(false);

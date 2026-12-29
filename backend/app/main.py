@@ -9,7 +9,6 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.exceptions import register_exception_handlers
-from app.core.middleware.subscription_guard import SubscriptionGuardMiddleware
 
 from app.api import deps
 from app.api.v1 import auth as auth_router
@@ -87,8 +86,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Subscription guard middleware (runs per-request, before routes)
-app.add_middleware(SubscriptionGuardMiddleware)
+# Legacy SubscriptionGuardMiddleware removed:
+# Operational routers below are already gated by deps.require_operational_access.
 
 register_exception_handlers(app)
 
@@ -118,7 +117,8 @@ app.include_router(platform_router.router, prefix="/api/v1")
 app.include_router(branch_payment_channels.router, prefix="/api/v1")
 
 # ============================================================
-# Tenant operational routes — blocked when subscription expired/suspended
+# Tenant operational routes — read-only when expired/suspended
+# (enforced by deps.require_operational_access)
 # ============================================================
 _operational = [Depends(deps.require_operational_access)]
 

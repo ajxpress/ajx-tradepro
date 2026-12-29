@@ -103,15 +103,20 @@ def get_user_agent(request: Request) -> str | None:
 
 
 def require_operational_access(
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> User:
-    """Block writes when subscription expired/locked/cancelled.
+    """Allow read-only access when expired/locked/cancelled; block writes with 403.
 
-    Returns user on success, raises 403 with structured detail on lockout
+    Returns user on success, raises 403 with structured detail on write lockout
     so the frontend interceptor can recognize it.
     """
     if current_user.is_platform_admin:
+        return current_user
+
+    # Always allow read-only requests so owners can still view products, stock, and reports
+    if request.method in ("GET", "HEAD", "OPTIONS"):
         return current_user
 
     from app.models.enums import OrganizationStatus
@@ -125,37 +130,42 @@ def require_operational_access(
     if org.status == OrganizationStatus.SUSPENDED:
         raise HTTPException(403, detail={
             "code": "SUBSCRIPTION_LOCKED",
-            "message": "Your organization's subscription is locked. Please renew your subscription to continue.",
+            "message": "Your organization's subscription is locked (read-only mode). Please renew your subscription to continue.",
         })
     if org.status == OrganizationStatus.CANCELLED:
         raise HTTPException(403, detail={
             "code": "SUBSCRIPTION_CANCELLED",
-            "message": "Your organization's subscription was cancelled. Please contact AJX to resolve the payment issue.",
+            "message": "Your organization's subscription was cancelled (read-only mode). Please contact AJX to resolve the payment issue.",
         })
 
+    # Use .scalars().first() because orgs can have multiple historical subscription rows
     sub = db.execute(
-        select(Subscription).where(
+        select(Subscription)
+        .where(
             Subscription.organization_id == current_user.organization_id,
             Subscription.status.in_(["TRIAL", "ACTIVE", "GRACE"]),
-        ).order_by(Subscription.created_at.desc())
-    ).scalar_one_or_none()
+        )
+        .order_by(Subscription.created_at.desc())
+        .limit(1)
+    ).scalars().first()
+
+    today = _date.today()
 
     if not sub:
-        if org.trial_ends_at and org.trial_ends_at.date() >= _date.today():
+        if org.trial_ends_at and org.trial_ends_at.date() >= today:
             return current_user
         raise HTTPException(403, detail={
             "code": "TRIAL_EXPIRED",
-            "message": "Your free trial has expired. Please choose a subscription plan to continue using AJX TradePro.",
+            "message": "Your free trial has expired (read-only mode). Please choose a subscription plan to continue using AJX TradePro.",
         })
 
-    today = _date.today()
     days_left = (sub.expiry_date - today).days
 
     if sub.is_trial or sub.status == "TRIAL":
         if days_left < 0:
             raise HTTPException(403, detail={
                 "code": "TRIAL_EXPIRED",
-                "message": "Your free trial has expired. Please choose a subscription plan to continue using AJX TradePro.",
+                "message": "Your free trial has expired (read-only mode). Please choose a subscription plan to continue using AJX TradePro.",
             })
         return current_user
 
@@ -164,7 +174,7 @@ def require_operational_access(
         if today > grace_until:
             raise HTTPException(403, detail={
                 "code": "SUBSCRIPTION_LOCKED",
-                "message": "Your organization's subscription is locked. Please renew your subscription to continue.",
+                "message": "Your organization's subscription is locked (read-only mode). Please renew your subscription to continue.",
             })
 
     return current_user
