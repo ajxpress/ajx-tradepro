@@ -895,6 +895,14 @@ def initiate_order_mpesa_stk_push(
     )
     db.add(attempt)
     db.commit()
+    db.refresh(attempt)
+
+    return {
+        "success": True,
+        "mpesa_attempt_id": str(attempt.id),
+        "checkout_request_id": attempt.checkout_request_id,
+        "message": result.get("customer_message") or "STK Push sent. Ask the customer to enter their M-Pesa PIN.",
+    }
     
 
 # ============================================================
@@ -945,7 +953,12 @@ def get_order_mpesa_status(
 
     # If PENDING, fetch the exact channel credentials used in the attempt
     try:
-        mpesa_creds = get_branch_mpesa_credentials(db, order.branch_id, attempt.channel_id)
+        mpesa_creds = get_branch_mpesa_credentials(
+            db,
+            order.branch_id,
+            attempt.channel_id,
+            channel_type=attempt.channel_type,
+        )
     except HTTPException:
         mpesa_creds = None
 
@@ -999,7 +1012,7 @@ def get_order_mpesa_status(
     result_code = str(result_code_value)
     result_desc = status_data.get("result_desc")
 
-    if result_code not in {"0", "1032", "1037", "1", "2001"}:
+    if result_code not in {"0", "1032", "1037", "1", "2001", "2002"}:
         return {
             "mpesa_transaction_id": str(attempt.id),
             "status": attempt.status,
@@ -1013,7 +1026,7 @@ def get_order_mpesa_status(
     if result_desc is not None:
         attempt.result_desc = str(result_desc)
 
-    if result_code in {"1032", "1037", "2001", "1"}:
+    if result_code in {"1032", "1037", "2001", "2002", "1"}:
         attempt.status = "CANCELLED" if result_code in {"1032", "1037", "2001"} else "FAILED"
         attempt.finalized_at = datetime.now(timezone.utc)
         db.commit()
