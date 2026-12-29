@@ -511,6 +511,23 @@ def _sync_auto_closed_session_from_shifts(db: Session, session_id: UUID) -> None
     session.actual_cash = total_actual
     session.variance = total_variance
 
+    shift_notes = []
+    for s in shifts:
+        for raw_note in (s.notes, s.approval_notes):
+            if not raw_note:
+                continue
+            for line in raw_note.splitlines():
+                cleaned = line.strip()
+                if (
+                    cleaned
+                    and cleaned != "Auto-closed by system at end of business day."
+                    and cleaned not in shift_notes
+                ):
+                    shift_notes.append(cleaned)
+
+    if shift_notes:
+        session.notes = " | ".join(shift_notes)
+
     cash_channel = db.execute(
         select(SessionPaymentChannel).where(
             SessionPaymentChannel.session_id == session.id,

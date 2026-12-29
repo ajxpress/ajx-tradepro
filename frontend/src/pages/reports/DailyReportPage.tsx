@@ -1696,6 +1696,7 @@ export default function DailyReportPage() {
                                     <th>Expected</th>
                                     <th>Counted</th>
                                     <th>Variance</th>
+                                    <th>Notes</th>
                                 </tr>
                             </thead>
 
@@ -1774,6 +1775,33 @@ export default function DailyReportPage() {
                                                 ) : (
                                                     "—"
                                                 )}
+                                            </td>
+                                            <td>
+                                                {hasVariance ? (
+                                                    <strong
+                                                        className={getVarianceClass(
+                                                            variance
+                                                        )}
+                                                    >
+                                                        {Number(variance) > 0
+                                                            ? "+"
+                                                            : ""}
+                                                        {currency(variance)}
+                                                    </strong>
+                                                ) : (
+                                                    "—"
+                                                )}
+                                            </td>
+
+                                            <td
+                                                title={session.notes || undefined}
+                                                style={{
+                                                    maxWidth: "260px",
+                                                    whiteSpace: "normal",
+                                                    wordBreak: "break-word",
+                                                }}
+                                            >
+                                                {session.notes?.trim() ? session.notes : "—"}
                                             </td>
                                         </tr>
                                     );
