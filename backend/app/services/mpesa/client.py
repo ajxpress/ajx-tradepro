@@ -6,8 +6,8 @@ instance can serve multiple branches. Token caching is handled by
 oauth_cache so a hot path (many STK pushes) reuses one token per app.
 
 Errors:
-  - MpesaError              — any M-Pesa-related failure
-  - MpesaAmbiguousError     — network timeout during STK; DO NOT blind-retry
+- MpesaError              — any M-Pesa-related failure
+- MpesaAmbiguousError     — network timeout during STK; DO NOT blind-retry
 """
 from __future__ import annotations
 
@@ -110,11 +110,14 @@ class DarajaClient:
         channel_type = (channel_type or "TILL").upper()
         if channel_type == "PAYBILL":
             transaction_type = "CustomerPayBillOnline"
-            party_b = str(account_number or self.shortcode)
+            party_b = str(self.shortcode)
+            account_ref = (account_number or account_reference or "AJX")[:12]
         else:
             # TILL and POCHI both use Buy Goods in Daraja.
+            # If a separate till number is passed in account_number, use it as PartyB.
             transaction_type = "CustomerBuyGoodsOnline"
             party_b = str(account_number or self.shortcode)
+            account_ref = (account_reference or "AJX")[:12]
 
         token = get_token(
             consumer_key=self.consumer_key,
@@ -135,7 +138,7 @@ class DarajaClient:
             "PartyB": party_b,
             "PhoneNumber": normalized,
             "CallBackURL": callback_url,
-            "AccountReference": (account_reference or "AJX")[:12],
+            "AccountReference": account_ref,
             "TransactionDesc": (transaction_desc or "Payment")[:50],
         }
 

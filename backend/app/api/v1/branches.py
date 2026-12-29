@@ -7,7 +7,6 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, require_platform_admin, require_roles
 from app.core.database import get_db
 from app.core.exceptions import ConflictError, NotFoundError
-# NEW: Import encryption helper
 from app.core.mpesa_config import encrypt_secret
 from app.models.branch import Branch
 from app.models.enums import Role
@@ -45,7 +44,7 @@ def create_branch(
         raise ConflictError("Branch code already exists in this organization")
 
     # If creating with M-Pesa settings, encrypt secrets immediately
-    settings = payload.settings or {}
+    settings = dict(payload.settings or {})
     if "mpesa" in settings and isinstance(settings["mpesa"], dict):
         settings["mpesa"] = _encrypt_mpesa_secrets(settings["mpesa"])
 
@@ -121,16 +120,22 @@ def update_branch(
         if conflict:
             raise ConflictError("Branch code already exists in this organization")
 
-    # Safely merge JSON settings so we don't wipe other keys
+    # Safely merge JSON settings so we don't wipe other keys or saved M-Pesa secrets
     if "settings" in update and update["settings"] is not None:
         current_settings = dict(branch.settings or {})
-        
-        # --- NEW: Encrypt M-Pesa credentials ---
-        incoming_settings = update["settings"]
+        incoming_settings = dict(update["settings"])
+
         if "mpesa" in incoming_settings and isinstance(incoming_settings["mpesa"], dict):
-            incoming_settings["mpesa"] = _encrypt_mpesa_secrets(incoming_settings["mpesa"])
-            
-        # Shallow merge (mpesa dict is fully replaced by the new one)
+            existing_mpesa = (
+                current_settings.get("mpesa")
+                if isinstance(current_settings.get("mpesa"), dict)
+                else {}
+            )
+            incoming_settings["mpesa"] = _encrypt_mpesa_secrets(
+                incoming_settings["mpesa"],
+                existing_mpesa=existing_mpesa,
+            )
+
         current_settings.update(incoming_settings)
         update["settings"] = current_settings
 
@@ -195,19 +200,29 @@ def activate_branch(
 # ===========================================================================
 # HELPERS
 # ===========================================================================
-def _encrypt_mpesa_secrets(mpesa: dict) -> dict:
+def _encrypt_mpesa_secrets(mpesa: dict, existing_mpesa: Optional[dict] = None) -> dict:
     """
-    Takes the incoming M-Pesa settings dict, encrypts consumer_secret and
-    channel passkeys, and removes the plaintext values before storage.
+    Encrypt incoming consumer_secret and per-channel passkeys, removing plaintext
+    values before storage. Preserves previously encrypted values whenever a
+    secret/passkey is omitted or left blank.
     """
+    existing = existing_mpesa or {}
     updated = dict(mpesa)
 
-    # Encrypt root-level consumer secret
+    # Preserve existing encrypted consumer_secret unless a new one is provided
     cs = updated.pop("consumer_secret", None)
     if cs and isinstance(cs, str) and cs.strip():
         updated["consumer_secret_encrypted"] = encrypt_secret(cs.strip())
+    elif existing.get("consumer_secret_encrypted"):
+        updated["consumer_secret_encrypted"] = existing["consumer_secret_encrypted"]
 
-    # Encrypt per-channel passkeys
+    # Index existing channels by id so blank passkeys stay intact
+    existing_channels_by_id = {
+        ch.get("id"): ch
+        for ch in (existing.get("channels") or [])
+        if isinstance(ch, dict) and ch.get("id")
+    }
+
     channels = updated.get("channels")
     if isinstance(channels, list):
         updated_channels = []
@@ -216,8 +231,13 @@ def _encrypt_mpesa_secrets(mpesa: dict) -> dict:
                 continue
             ch_copy = dict(ch)
             pk = ch_copy.pop("passkey", None)
+            prev_ch = existing_channels_by_id.get(ch_copy.get("id"), {})
+
             if pk and isinstance(pk, str) and pk.strip():
                 ch_copy["passkey_encrypted"] = encrypt_secret(pk.strip())
+            elif prev_ch.get("passkey_encrypted"):
+                ch_copy["passkey_encrypted"] = prev_ch["passkey_encrypted"]
+
             updated_channels.append(ch_copy)
         updated["channels"] = updated_channels
 
