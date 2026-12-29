@@ -272,7 +272,7 @@ export default function MpesaStkModal({
     const remainingSeconds = Math.max(0, 90 - elapsed);
 
     return (
-        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/50 p-4">
+        <div className="fixed inset-0 z-[1200] flex items-center justify-center bg-black/50 p-4">
             <div className="bg-white rounded-xl shadow-xl w-full max-w-md">
                 {/* Header */}
                 <div className="p-5 border-b border-slate-200 flex items-center justify-between">
