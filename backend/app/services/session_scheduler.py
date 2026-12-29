@@ -12,12 +12,14 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timezone
+from decimal import Decimal
 
 from sqlalchemy import select
 
 from app.core.database import SessionLocal
 from app.models.branch import Branch
 from app.models.daily_session import DailySession
+from app.models.enums import PaymentMethod
 from app.models.session_payment_channel import SessionPaymentChannel
 from app.services.branch_time import branch_today
 from app.services.cashier_shift import close_all_open_shifts_for_stale_sessions
@@ -76,11 +78,21 @@ async def _sweep_once() -> None:
                     detail_key=ch.detail_key,
                     opening_balance=ch.opening_balance,
                 )
-                ch.expected_balance = summary["expected_balance"]
+                expected = Decimal(str(summary["expected_balance"]))
+                ch.expected_balance = expected
                 ch.actual_balance = None
                 ch.variance = None
                 ch.closed_at = now_utc
                 ch.computed_at = now_utc
+
+                # Keep legacy DailySession cash summary in sync
+                if (
+                    ch.method.strip().upper() == PaymentMethod.CASH.value
+                    and not (ch.detail_key or "").strip()
+                ):
+                    session.expected_cash = expected
+                    session.actual_cash = None
+                    session.variance = None
 
             session.status = "CLOSED"
             session.close_type = "AUTO"

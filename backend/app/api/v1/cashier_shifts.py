@@ -37,7 +37,8 @@ from app.models.audit_log import AuditAction
 from app.models.branch import Branch
 from app.models.cashier_shift import CashierShift
 from app.models.daily_session import DailySession
-from app.models.enums import Role
+from app.models.enums import PaymentMethod, Role
+from app.models.session_payment_channel import SessionPaymentChannel
 from app.models.user import User
 from app.services import audit as audit_svc
 from app.services import cashier_shift as shift_svc
@@ -312,6 +313,8 @@ def reconcile_shift(
         },
     )
 
+    _sync_auto_closed_session_from_shifts(db, shift.session_id)
+
     db.commit()
     db.refresh(shift)
     return _to_response(db, shift)
@@ -358,6 +361,8 @@ def approve_shift(
         before={"status": "PENDING_APPROVAL"},
         after={"status": "CLOSED", "approved_by_user_id": str(current_user.id)},
     )
+
+    _sync_auto_closed_session_from_shifts(db, shift.session_id)
 
     db.commit()
     db.refresh(shift)
@@ -461,6 +466,66 @@ def get_shift_detail(
 # ===========================================================================
 # Helpers
 # ===========================================================================
+def _sync_auto_closed_session_from_shifts(db: Session, session_id: UUID) -> None:
+    """
+    Roll reconciled cashier shift totals back onto an AUTO-closed DailySession
+    and its default CASH SessionPaymentChannel row once all shifts for that
+    session have been reconciled (no OPEN or CLOSED_AUTO_UNRECONCILED shifts left).
+
+    Never overwrites manually closed sessions.
+    """
+    session = db.execute(
+        select(DailySession)
+        .where(DailySession.id == session_id)
+        .with_for_update()
+    ).scalar_one_or_none()
+
+    if not session or session.status != "CLOSED" or session.close_type != "AUTO":
+        return
+
+    shifts = db.execute(
+        select(CashierShift).where(CashierShift.session_id == session.id)
+    ).scalars().all()
+
+    if not shifts:
+        return
+
+    # Wait until every shift has been counted/reconciled
+    if any(
+        s.status in ("OPEN", "CLOSED_AUTO_UNRECONCILED") or s.actual_cash is None
+        for s in shifts
+    ):
+        return
+
+    total_expected = sum(
+        (Decimal(str(s.expected_cash or 0)) for s in shifts),
+        Decimal("0.00"),
+    )
+    total_actual = sum(
+        (Decimal(str(s.actual_cash or 0)) for s in shifts),
+        Decimal("0.00"),
+    )
+    total_variance = total_actual - total_expected
+
+    session.expected_cash = total_expected
+    session.actual_cash = total_actual
+    session.variance = total_variance
+
+    cash_channel = db.execute(
+        select(SessionPaymentChannel).where(
+            SessionPaymentChannel.session_id == session.id,
+            SessionPaymentChannel.method == PaymentMethod.CASH.value,
+            SessionPaymentChannel.detail_key == "",
+        )
+    ).scalar_one_or_none()
+
+    if cash_channel:
+        cash_channel.expected_balance = total_expected
+        cash_channel.actual_balance = total_actual
+        cash_channel.variance = total_variance
+        cash_channel.computed_at = datetime.now(timezone.utc)
+
+
 def _to_response(db: Session, shift: CashierShift) -> ShiftResponse:
     """Helper to attach the cashier's name to the response."""
     res = ShiftResponse.model_validate(shift)
